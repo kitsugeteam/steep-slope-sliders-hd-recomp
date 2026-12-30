@@ -46,14 +46,14 @@ This port keeps its courses, riders and speed, and finally lets you see the whol
 |:---:|:---:|
 | <img src="images/installateur_accueil.jpg" alt="The installer's first screen" width="400"> | <img src="images/installateur_construction.jpg" alt="The installer building the game" width="400"> |
 
-The installer translates and compiles the game on your PC, straight from your disc. It takes one to several minutes, and happens only once. Your disc files are never changed.
+The installer translates and compiles the game on your PC, straight from your disc. It takes one to several minutes. Your disc files are never changed.
 
 | | |
 |---|---|
 | **Disc** | Japanese version, product number T-9112G, complete with its music tracks |
 | **Formats** | `.cue` + `.bin` (one file or one per track), or `.chd`. Unpack `.zip`, `.7z` or `.rar` archives first. |
 | **System** | 64-bit Windows 10 or 11. Only tested on Windows 11 so far. |
-| **Space** | About 1.1 GB free to install, 625 MB once done |
+| **Space** | About 1.1 GB free to install, 640 MB once done |
 | **Controls** | Gamepad recommended, keyboard supported |
 
 **Windows may show a blue warning**, because the installer is new and not signed: click *More info*, then *Run anyway*. The SHA-256 checksum of the file is on the [release page](https://github.com/kitsugeteam/steep-slope-sliders-hd-recomp/releases/latest).
@@ -140,7 +140,7 @@ Choose the time of day and the weather before each run, or let the dice decide.
 | **Scenery** | HD backdrops, volumetric clouds, dense snowfall |
 | **Weather** | Dawn, day, dusk or night; clear, snow or storm; or random |
 | **Controls** | More responsive, gamepad or keyboard, optional button prompts |
-| **Comfort** | Save states, achievements, in-game settings menu |
+| **Comfort** | Save states, achievements, settings menu that also works by touch, updates from the game |
 
 ## FAQ
 
@@ -156,11 +156,14 @@ No. You need your own copy of the **Japanese Saturn disc**, and the installer bu
 **It does not work on my PC. What can I do?**<br>
 [Open an issue](https://github.com/kitsugeteam/steep-slope-sliders-hd-recomp/issues) with the message shown on screen and your version of Windows. Please never attach the game or parts of it.
 
+**It is slow on my PC or handheld. What can I do?**<br>
+The picture's resolution lowers itself when the graphics chip cannot keep up. You can also choose it yourself in the settings, under *Display*.
+
 **Where is the source code?**<br>
 In the `-source.zip` file of each [release](https://github.com/kitsugeteam/steep-slope-sliders-hd-recomp/releases), under the GPL-3.0 licence.
 
 **How do I hear about updates?**<br>
-The installer tells you when a new version is out. You can also follow us on [Twitter / X](https://x.com/KitsugeTeam) or [YouTube](https://www.youtube.com/@KitsugeTeam).
+The game tells you when a new version is out, and updates itself from its settings menu (*Game*, then *Update the game*). Your saves and settings are kept. You can also follow us on [Twitter / X](https://x.com/KitsugeTeam) or [YouTube](https://www.youtube.com/@KitsugeTeam).
 
 ## Credits
 
@@ -191,9 +194,9 @@ En 1997, Cave délaissait un temps ses jeux de tir pour le snowboard. *Steep Slo
 2. Choisissez le dossier qui contient l'image de votre disque : bouton **Choose the disc folder**.
 3. Cliquez sur **Install**, laissez le jeu se construire, puis cliquez sur **Play**.
 
-Le jeu est traduit et compilé sur votre PC, à partir de votre disque. Cela prend d'une à plusieurs minutes, une seule fois. Vos fichiers ne sont jamais modifiés.
+Le jeu est traduit et compilé sur votre PC, à partir de votre disque. Cela prend d'une à plusieurs minutes. Vos fichiers ne sont jamais modifiés.
 
-Il faut Windows 10 ou 11 en 64 bits (essayé seulement sous Windows 11 pour l'instant) et environ 1,1 Go libre pour l'installation (625 Mo une fois terminée). Une manette est conseillée.
+Il faut Windows 10 ou 11 en 64 bits (essayé seulement sous Windows 11 pour l'instant) et environ 1,1 Go libre pour l'installation (640 Mo une fois terminée). Une manette est conseillée.
 
 **Windows peut afficher un avertissement bleu**, car l'installateur est nouveau et n'est pas signé : cliquez sur *Informations complémentaires*, puis sur *Exécuter quand même*.
 
@@ -217,6 +220,10 @@ Dans le jeu, maintenez **Select** une seconde, ou appuyez sur **F1**, pour ouvri
 **Le jeu est-il fourni ?** Non. Il faut votre propre copie du **disque Saturn japonais** (T-9112G) : l'installateur construit le jeu à partir d'elle.
 
 **Quels formats d'image disque ?** `.cue` + `.bin` (un seul fichier ou un par piste) et `.chd`. Les versions européenne et américaine ne sont pas prises en charge.
+
+**Le jeu est lent sur mon PC ou ma console portable ?** La résolution baisse toute seule quand la puce graphique ne suit pas. On peut aussi la choisir dans les réglages, page *Display*.
+
+**Comment le mettre à jour ?** Le jeu annonce les nouvelles versions et se met à jour depuis ses réglages (*Game*, puis *Update the game*), en gardant sauvegardes et réglages.
 
 **Où est le code source ?** Dans le fichier `-source.zip` de chaque [version](https://github.com/kitsugeteam/steep-slope-sliders-hd-recomp/releases), sous licence GPL-3.0.
 
