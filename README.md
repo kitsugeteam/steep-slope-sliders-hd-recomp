@@ -29,7 +29,7 @@
 |:---:|:---:|
 | <img src="images/fond_hd.jpg" alt="HD mountain backdrop" width="400"> | <img src="images/neige.jpg" alt="Falling snow" width="400"> |
 | <img src="images/soir.jpg" alt="A run at dusk" width="400"> | <img src="images/nuit.jpg" alt="A run at night" width="400"> |
-| <img src="images/conditions.jpg" alt="Choosing the time of day and the weather" width="400"> | |
+| <img src="images/conditions.jpg" alt="Choosing the time of day and the weather" width="400"> | <img src="images/nuages.jpg" alt="Clouds around the peaks" width="400"> |
 
 ## What's new
 
