@@ -131,7 +131,7 @@ When it is ready. Follow us on [Twitter / X](https://x.com/KitsugeTeam) or [YouT
 
 AI-assisted, human-directed by a professional software engineer.
 
-AI tools: Claude (Anthropic), with ChatGPT and Codex (OpenAI) as consultants.
+AI tools: Claude (Anthropic), with ChatGPT and Codex (OpenAI) as consultants. HD backdrops: Gemini (Google).
 
 - [satrecomp](https://github.com/tmcleroy/satrecomp) by tmcleroy (GPL-3.0), the toolkit this port is built on.
 - [Ymir](https://github.com/StrikerX3/Ymir) by StrikerX3 and contributors (GPL-3.0), satrecomp's reference emulator.
@@ -171,6 +171,6 @@ En 1997, Cave délaissait un temps ses jeux de tir pour le snowboard. *Steep Slo
 
 ### Crédits et mentions
 
-Réalisé avec l'aide de l'IA, sous la direction d'un ingénieur logiciel de métier. Outils d'IA : Claude (Anthropic), avec ChatGPT et Codex (OpenAI) comme consultants. Le portage est construit avec [satrecomp](https://github.com/tmcleroy/satrecomp) de tmcleroy (GPL-3.0), dont l'émulateur de référence est [Ymir](https://github.com/StrikerX3/Ymir) de StrikerX3 (GPL-3.0). Merci à eux.
+Réalisé avec l'aide de l'IA, sous la direction d'un ingénieur logiciel de métier. Outils d'IA : Claude (Anthropic), avec ChatGPT et Codex (OpenAI) comme consultants. Fonds HD : Gemini (Google). Le portage est construit avec [satrecomp](https://github.com/tmcleroy/satrecomp) de tmcleroy (GPL-3.0), dont l'émulateur de référence est [Ymir](https://github.com/StrikerX3/Ymir) de StrikerX3 (GPL-3.0). Merci à eux.
 
 Projet de fans, non officiel et gratuit, sans lien avec SEGA, Cave ni les éditeurs du jeu. *Steep Slope Sliders* appartient à ses propriétaires.
