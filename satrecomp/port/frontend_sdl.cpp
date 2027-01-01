@@ -1131,14 +1131,14 @@ int RunWindowed(Port &port) {
             static constexpr uint32_t kLines[] = {0, 0, 1440, 1080, 900, 720, 540};
             int wide = 0, high = 0;
             SDL_GetWindowSizeInPixels(window, &wide, &high);
-            const Quality most = resolution ? Quality{kLines[std::clamp(resolution, 0, 6)], true} : autoQuality.Now(high);
+            const Quality most = resolution ? Quality{kLines[std::clamp(resolution, 0, 6)], 2} : autoQuality.Now(high);
             const bool aheadAsked = satrecomp::FeatureOn("responsive");
             if (aheadAsked && !shownAhead) { // (chosen again in the menu: tried again)
                 autoQuality.SetPlain(false);
             }
             shownAhead = aheadAsked;
             port.aheadTooDear = autoQuality.Plain();
-            port.gpu->SetQuality(most.lines, most.fine && !satrecomp::FeatureValue("smooth_edges"));
+            port.gpu->SetQuality(most.lines, satrecomp::FeatureValue("smooth_edges") ? 0 : most.edges);
             if (testHidden && !shaded && !port.menu.IsOpen()) { // (a hidden window has nothing to present to, which is where the size is taken)
                 port.gpu->SizeFor(wide, high);
             }

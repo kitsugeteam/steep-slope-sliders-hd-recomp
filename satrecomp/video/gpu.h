@@ -47,11 +47,11 @@ public:
     void SetScale(uint32_t scale) {
         m_fixedScale = scale;
     }
-    // The most lines the picture is drawn with (0: as many as it is shown with), softened up to the window; and whether
-    // the VDP1's target is twice that, for smooth edges (four times the pixels)
-    void SetQuality(uint32_t lines, bool fine) {
+    // The most lines the picture is drawn with (0: as many as it is shown with), softened up to the window; and how
+    // much higher the VDP1's target is, for smooth edges: 2 twice (four times the pixels), 1 half as high again, 0 no higher
+    void SetQuality(uint32_t lines, int edges) {
         m_mostLines = lines;
-        m_fine = fine;
+        m_edges = static_cast<uint32_t>(edges);
     }
 
     // Does a frame's VDP1 work and makes the picture, in Output()
@@ -194,10 +194,19 @@ private:
     int m_nextReading = 0;
     uint32_t m_spriteWidth = 0, m_spriteHeight = 0, m_scale = 0, m_fixedScale = 0;
     uint32_t m_mostLines = 0;
-    bool m_fine = true;
+    uint32_t m_edges = 2;
     // How a quad's rectangle is drawn: 1 one triangle around it, cut to it by the shader; 0 two (some GPUs, RDNA 3, leave
     // holes along the line where they meet). 2 and 3: as 0 and 1, the depth written for figures only (on a Ryzen Z1 Extreme
     // that shader ran once for a block of pixels: shadows and flat pictures in steps, quad.frag)
+    struct Shape {
+        uint32_t first = 0, count = 0; // its corners in m_corners (1: one triangle around `around`; 0: nothing)
+        float around[4] = {}, depth = 0;
+    };
+    static int Way(const Frame &frame, const Vdp1Event &event, const Quad &quad);
+    void LayOut(const Frame &frame);
+    std::vector<Shape> m_shapes;
+    std::vector<std::array<float, 2>> m_corners;
+    std::vector<uint32_t> m_order, m_firstVertex;
     int m_quadWay = 1;
     uint32_t m_layerWidth = 0, m_layerHeight = 0;
     uint32_t m_outputWidth = 0, m_outputHeight = 0, m_wantedWidth = 640, m_wantedHeight = 480;

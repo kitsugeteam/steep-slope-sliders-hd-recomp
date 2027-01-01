@@ -29,9 +29,9 @@ Put your disc image in `disc/SteepSlopeSliders.cue` and its `.bin`, then, from t
 
 1. `bash installateur/objets.sh` compiles the port without any game code.
 2. `bash installateur/pieces.sh` compiles `fabrique.exe` for your disc.
-3. `python installateur/reprend_fonds.py SteepSlopeSlidersHD-1.0.6-Windows-x64.zip` takes the HD backdrops back from the released zip. They are stored as differences from the disc's own pictures, and are too heavy for the repository.
+3. `python installateur/reprend_fonds.py SteepSlopeSlidersHD-1.0.7-Windows-x64.zip` takes the HD backdrops back from the released zip. They are stored as differences from the disc's own pictures, and are too heavy for the repository.
 4. `python installateur/kit.py`, then `python installateur/paquets.py`.
-5. `PORTABLE=1 bash installateur/construit.sh e8fb623039d2070944ea82091bbc9560f4bc4f282a42552b3b7403e8e905e19d` makes `work/installateur/portable/SteepSlopeSlidersHD.exe`. Without `PORTABLE=1`, it makes the installer. The long number is the SHA-256 of the game 1.0.6: if you change the port, use the one of your own build, or the program refuses it.
+5. `PORTABLE=1 bash installateur/construit.sh 9f68efb8dbef2590c724d8e61b09da0b1f7621f4b0ac6e33334c035ddbb80eb4` makes `work/installateur/portable/SteepSlopeSlidersHD.exe`. Without `PORTABLE=1`, it makes the installer. The long number is the SHA-256 of the game 1.0.7: if you change the port, use the one of your own build, or the program refuses it.
 6. `python installateur/portable.py` checks `recomplauncher.json` against the [official schema](https://github.com/elripalda/RecompLauncher/blob/main/docs/recomplauncher.schema.json) and makes the zip.
 
 `SteepSlopeSlidersHD.exe --prepare --game=disc.cue` builds the game from the disc, and `--play` starts it.

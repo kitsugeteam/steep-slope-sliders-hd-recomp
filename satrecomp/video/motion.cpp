@@ -463,6 +463,13 @@ bool Motion::MatchPolygons(Drawing &to, const Drawing &before) {
             pairs.push_back({Distance(q, old), apart, i, j});
         }
     }
+    // (drawn once in each of the two pictures: it is the same one, however far it went across the screen: a helicopter's
+    // blade close to the camera)
+    const auto single = [&](uint64_t key) {
+        const auto there = byKey.find(key);
+        const auto here = seen.find(key);
+        return key && there != byKey.end() && there->second.size() == 1 && here != seen.end() && here->second == 1;
+    };
     std::sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.apart + a.distance * 0.01f < b.apart + b.distance * 0.01f; });
     for (const Pair &pair : pairs) {
         const Quad &q = to.quads[pair.i], &old = before.quads[pair.j];
@@ -471,7 +478,7 @@ bool Motion::MatchPolygons(Drawing &to, const Drawing &before) {
         }
         float limit = q.key ? kFarKeyed : kFarAlike;
         if (q.solid && old.solid) {
-            limit = pair.apart < 2 ? 1e6f : pair.apart < 200 ? kFarKeyed : 0; // (standing still in the world; or moving)
+            limit = pair.apart < 2 ? 1e6f : pair.apart < 200 ? (single(q.key) ? 1e6f : kFarKeyed) : 0; // (standing still in the world; or moving)
             if (pair.apart >= 2 && old.rests && (byKey[q.key].size() > 1 || seen[q.key] > 1)) {
                 // One of several alike that stood still: not the tile next to it
                 const auto &v = q.view;
@@ -741,7 +748,7 @@ bool Motion::MatchPolygons(Drawing &to, const Drawing &before) {
             // The game turns away a whole polygon once one corner is closer than it can draw: a wall the camera
             // comes to would vanish. One that stood still in the world stays, for as long as that is the reason.
             // It also forgets a wall for a picture or two now and then: a few pictures' grace for any other
-            if (keepLost && !to.readBack && old.rests && !(m_depths ? Covers(leaving.quad, figure) : Before(leaving.quad)) && (nearest < kTurnedAway || old.kept < (across ? kLongGrace : kGrace)) && !outside && farthest > kNearest && Side(old) * Side(leaving.quad) > 0) {
+            if (keepLost && !to.readBack && old.rests && !single(old.key) && !(m_depths ? Covers(leaving.quad, figure) : Before(leaving.quad)) && (nearest < kTurnedAway || old.kept < (across ? kLongGrace : kGrace)) && !outside && farthest > kNearest && Side(old) * Side(leaving.quad) > 0) {
                 kept.push_back(leaving);
                 kept.back().quad.lone = false;
                 // (depths compared: any place will do, once the game has emptied the screen with a flat one)

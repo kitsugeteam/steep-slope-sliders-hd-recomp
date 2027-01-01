@@ -210,13 +210,14 @@ vec4 floorMap(vec2 where) {
     // (a picture seen from near: soft from one dot to the next; the priority is that of the nearest dot)
     ivec2 a = ivec2(floor(where - 0.5));
     vec2 f = where - 0.5 - vec2(a);
-    vec4 sum = vec4(0.0);
+    vec4 sum = vec4(0.0), here = vec4(0.0);
+    ivec2 nearest = ivec2(floor(where)) - a;
     for (int i = 0; i < 4; i++) {
         ivec2 o = ivec2(i & 1, i >> 1);
         vec4 one = floorDot(a + o);
+        here = o == nearest ? one : here;
         sum += one.a > 0.0 ? vec4(one.rgb, 1.0) * (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) : vec4(0.0);
     }
-    vec4 here = floorDot(ivec2(floor(where)));
     return here.a > 0.0 && sum.a > 0.0 ? vec4(sum.rgb / sum.a, here.a) : here;
 }
 
@@ -240,7 +241,10 @@ vec4 half2(vec4 d[9], ivec2 q) { // the part q of the 3x3 dots d, in the image t
     bool apart = (bx < 0 || bx > 2 || !same(d[c.y * 3 + bx], over)) && (by < 0 || by > 2 || !same(d[by * 3 + c.x], side));
     return apart ? side : here;
 }
-vec4 dotOf(sampler2D layer, vec2 at, ivec2 cell) {
+vec4 dotOf(sampler2D layer, int which, vec2 at, ivec2 cell) {
+    if ((sprite.z & (256 << which)) != 0) { // (nothing anywhere in it)
+        return vec4(0.0);
+    }
     vec4 here = texelFetch(layer, cell, 0);
     if (calcRatio[1].w == 0) {
         return here;
@@ -282,52 +286,75 @@ vec4 alone(vec4 seen) {
     return some ? vec4(min(seen.rgb / (1.0 - seen.a), vec3(1.0)), 0.0) : vec4(0.0, 0.0, 0.0, 1.0);
 }
 
-float hash3(ivec3 p) {
-    uvec3 q = uvec3(p) * uvec3(1597334673u, 3812015801u, 2798796415u);
-    uint n = (q.x ^ q.y ^ q.z) * 1597334673u;
+float hash3(uint n) {
+    n *= 1597334673u;
     n ^= n >> 15;
     return float((n * 2246822519u) >> 8) / 16777215.0;
 }
 float noise3(vec3 p) {
-    ivec3 i = ivec3(floor(p));
     vec3 f = fract(p);
     f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    return mix(mix(mix(hash3(i), hash3(i + ivec3(1, 0, 0)), f.x), mix(hash3(i + ivec3(0, 1, 0)), hash3(i + ivec3(1, 1, 0)), f.x), f.y),
-               mix(mix(hash3(i + ivec3(0, 0, 1)), hash3(i + ivec3(1, 0, 1)), f.x), mix(hash3(i + ivec3(0, 1, 1)), hash3(i + ivec3(1, 1, 1)), f.x), f.y), f.z);
+    // (the eight corners: each of the two places along an axis multiplied once, products of whole numbers cost)
+    const uvec3 kBy = uvec3(1597334673u, 3812015801u, 2798796415u);
+    uvec3 a = uvec3(ivec3(floor(p))) * kBy, b = a + kBy;
+    return mix(mix(mix(hash3(a.x ^ a.y ^ a.z), hash3(b.x ^ a.y ^ a.z), f.x), mix(hash3(a.x ^ b.y ^ a.z), hash3(b.x ^ b.y ^ a.z), f.x), f.y),
+               mix(mix(hash3(a.x ^ a.y ^ b.z), hash3(b.x ^ a.y ^ b.z), f.x), mix(hash3(a.x ^ b.y ^ b.z), hash3(b.x ^ b.y ^ b.z), f.x), f.y), f.z);
 }
 float groundAt(float z) {
     float at = clamp(z / fog.w, 0.0, 1.0) * 31.0;
     int i = min(int(at), 30);
     return mix(mistGround[i >> 2][i & 3], mistGround[(i + 1) >> 2][(i + 1) & 3], at - float(i));
 }
-// What the eye meets of the mist on its way to something `depth` away: how lit it is, how much it hides
-vec2 mistTo(vec2 pixelAt, float depth) {
+// What is behind the mist at each of a pixel's samples: how far (0: the mist is not over it), and the mist there: how lit it
+// is, how much it hides. Worked out together, along one line of sight: the noise is what costs, by far the most of the picture
+const int kMost = 16;
+float depthOf[kMost];
+vec2 mistOf[kMost];
+void mistTo(vec2 pixelAt, int count) {
     vec3 way = mistAhead.xyz + mistAcross.xyz * ((pixelAt.x - mistAcross.w) / mistEye.w) + mistDown.xyz * ((pixelAt.y - mistDown.w) / mistEye.w);
-    float along = length(way), end = min(depth, fog.w), clear = 1.0, lit = 0.0, seen = 0.0;
+    float clear[kMost], lit[kMost], seen[kMost];
+    float along = length(way), end = 0.0;
+    for (int k = 0; k < count; k++) {
+        clear[k] = 1.0;
+        lit[k] = seen[k] = 0.0;
+        end = max(end, min(depthOf[k], fog.w));
+    }
     const int kSteps = 28;
     // (steps that grow with the distance, always at the same places: nothing swims when what is behind moves)
-    float grow = pow(fog.w / mist.x, 1.0 / float(kSteps)), z = mist.x;
-    for (int i = 0; i < kSteps && z < end && clear > 0.02; i++) {
-        float next = z * grow, middle = sqrt(z * next), part = min(next, end) - z;
+    float grow = pow(fog.w / mist.x, 1.0 / float(kSteps)), z = mist.x, most = 1.0;
+    for (int i = 0; i < kSteps && z < end && most > 0.02; i++) {
+        float next = z * grow, middle = sqrt(z * next);
         vec3 p = mistEye.xyz + way * middle;
         float up = groundAt(middle) - p.y;
         // (it thins over more height the farther it is, so as much of the screen, and is less dense there)
         float tall = mist.z + middle * 0.16;
-        if (up < tall * 3.0) {
+        // (where even its thickest would hide less than three parts in ten thousand, no need to know how thick)
+        if (up < tall * 3.0 && exp(max(up, 0.0) / tall * -1.882) * mist.y / (1.0 + middle / 1800.0) * smoothstep(mist.x, mist.x * 2.6, middle) * along * (next - z) > 0.0003) {
             vec3 q = p + vec3(mist.w * 38.0, 0.0, mist.w * 22.0);
             // (flat and diffuse: large soft waves only, and thinner little by little with the height, so that no edge
             // shows: a crest would look like a cloud)
             float n = noise3(q * vec3(0.0009, 0.0007, 0.0009)) * 0.75 + noise3(q * vec3(0.0024, 0.0016, 0.0024) + 7.3) * 0.25;
             float high = max(up, 0.0) / (tall * (0.35 + 0.5 * n));
             float body = exp(-high * 1.6) * smoothstep(3.0, 1.5, up / tall) * (0.3 + 0.7 * smoothstep(0.2, 0.8, n));
-            float amount = 1.0 - exp(-body * mist.y / (1.0 + middle / 1800.0) * smoothstep(mist.x, mist.x * 2.6, middle) * part * along);
-            lit += clear * amount * clamp(0.45 + 0.25 * up / tall + (n - 0.5) * 0.3, 0.0, 1.0);
-            seen += clear * amount;
-            clear *= 1.0 - amount;
+            float dense = body * mist.y / (1.0 + middle / 1800.0) * smoothstep(mist.x, mist.x * 2.6, middle) * along;
+            float light = clamp(0.45 + 0.25 * up / tall + (n - 0.5) * 0.3, 0.0, 1.0);
+            most = 0.0;
+            for (int k = 0; k < count; k++) {
+                float last = min(depthOf[k], fog.w);
+                if (z < last && clear[k] > 0.02) {
+                    float amount = 1.0 - exp(-dense * (min(next, last) - z));
+                    lit[k] += clear[k] * amount * light;
+                    seen[k] += clear[k] * amount;
+                    clear[k] *= 1.0 - amount;
+                    most = max(most, clear[k]);
+                }
+            }
         }
         z = next;
     }
-    return vec2(seen > 0.0 ? lit / seen : 0.0, 1.0 - clear);
+    for (int k = 0; k < count; k++) {
+        mistOf[k] = vec2(seen[k] > 0.0 ? lit[k] / seen[k] : 0.0, 1.0 - clear[k]);
+    }
 }
 
 // How dense a cloud is at p, given in its own size (a ball of radius 1): heaps of round puffs, flatter below, thin at the edge
@@ -372,6 +399,26 @@ vec2 cloudTo(int i, vec3 way, float depth) {
     return vec2(seen > 0.0 ? lit / seen : 0.0, 1.0 - clear);
 }
 
+vec3 shown(vec3 color, int layer, int row);
+// All the clouds before something `depth` away: their colour, and how much still shows of what is behind
+vec4 cloudsTo(vec2 pixelAt, float depth, int row) {
+    vec3 way = mistAhead.xyz + mistAcross.xyz * ((pixelAt.x - mistAcross.w) / mistEye.w) + mistDown.xyz * ((pixelAt.y - mistDown.w) / mistEye.w);
+    vec3 light = clamp(shown(fog.rgb, 1, row) * 1.3 + 0.04, vec3(0.0), vec3(1.0)), dark = shown(fog.rgb, 1, row) * vec3(0.66, 0.72, 0.82);
+    float clear = 1.0; // (they come sorted, the nearest first)
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 8 && cloud[i * 2].w > 0.0 && clear > 0.02; i++) {
+        float away = dot(cloud[i * 2].xyz - mistEye.xyz, mistAhead.xyz);
+        float there = smoothstep(2300.0, 1300.0, away); // (those far away are in the mist)
+        if (there > 0.0) {
+            vec2 one = cloudTo(i, way, depth);
+            one.y *= there * 0.88;
+            sum += clear * one.y * clamp(mix(dark, light, one.x) + colorOffset[1].rgb, 0.0, 1.0);
+            clear *= 1.0 - one.y;
+        }
+    }
+    return vec4(sum, clear);
+}
+
 // The colour of a layer that lies alone, as the picture shows it: mixed with the line colour screen where the game asks so
 vec3 shown(vec3 color, int layer, int row) {
     if ((calc.x & (1 << layer)) != 0 && ((calc.y >> (8 + layer)) & 1) != 0) {
@@ -385,7 +432,11 @@ vec3 shown(vec3 color, int layer, int row) {
     return color;
 }
 
-vec3 pixel(vec2 at) {
+// One sample without the mist. `depth`: how far what it shows is, if the mist is over it (0: it is not); `late`: what is laid over
+// it after the mist
+vec3 pixel(vec2 at, out float depth, out vec4 late) {
+    depth = 0.0;
+    late = vec4(0.0, 0.0, 0.0, 1.0); // (what covers part of a pixel, over nothing: laid over the finished picture)
     ivec2 cell = clamp(ivec2(floor(at * size.xy)), ivec2(0), ivec2(size.xy) - 1);
     if (cell.x < misc.z || cell.x >= int(size.x) - misc.z) {
         return vec3(0.0);
@@ -434,7 +485,6 @@ vec3 pixel(vec2 at) {
         }
     }
 
-    vec4 late = vec4(0.0, 0.0, 0.0, 1.0); // (what covers part of a pixel, over nothing: laid over the finished picture)
     vec4 above = vec4(0.0, 0.0, 0.0, 1.0); // (a mesh over nothing: laid over the picture at the end)
     if (!cut) {
         ivec2 overAt = clamp(ivec2(floor(at * size.zw)), ivec2(0), ivec2(size.zw) - 1);
@@ -480,16 +530,23 @@ vec3 pixel(vec2 at) {
     }
     vec4 layer;
     int layerPriority;
-    layer = floorLayer(at);
-    if (layer.a < 0.0) {
-        layer = texelFetch(rbg0, cell, 0);
+    // (under a sprite which hides it and lets nothing through, it is not looked at)
+    float nearness = fog.w > 0.0 && top == 0 ? texelFetch(spritesNear, clamp(ivec2(floor(at * size.zw)), ivec2(0), ivec2(size.zw) - 1), 0).r : 0.0;
+    bool through = nearness > 0.0 ? 1.0 / nearness > 0.25 * min(fog.w, fogMore.z) : (calc.x & 1) != 0;
+    if (top == 0 && priority > (floorSize.w | 1) && !through) {
+        layer = vec4(0.0);
+    } else {
+        layer = floorLayer(at);
+        if (layer.a < 0.0) {
+            layer = texelFetch(rbg0, cell, 0);
+        }
     }
     layerPriority = int(layer.a * 255.0 + 0.5);
     if (layerPriority > topPriority) {
         second = top; secondPriority = topPriority; behind = color;
         top = 1; topPriority = layerPriority; color = layer.rgb;
     } else if (layerPriority > secondPriority) { second = 1; secondPriority = layerPriority; behind = layer.rgb; }
-    layer = dotOf(nbg0, at, cell);
+    layer = dotOf(nbg0, 0, at, cell);
     layerPriority = int(layer.a * 255.0 + 0.5);
     if (layerPriority > topPriority) {
         second = top; secondPriority = topPriority; behind = color;
@@ -504,20 +561,20 @@ vec3 pixel(vec2 at) {
             layer.rgb *= 1.0 - smoothstep(1.0, 1.25, texelFetch(spritesNear, effectAt, 0).r / limit);
         }
     } else {
-        layer = dotOf(nbg1, at, cell);
+        layer = dotOf(nbg1, 1, at, cell);
     }
     layerPriority = int(layer.a * 255.0 + 0.5);
     if (layerPriority > topPriority) {
         second = top; secondPriority = topPriority; behind = color;
         top = 3; topPriority = layerPriority; color = layer.rgb;
     } else if (layerPriority > secondPriority) { second = 3; secondPriority = layerPriority; behind = layer.rgb; }
-    layer = dotOf(nbg2, at, cell);
+    layer = dotOf(nbg2, 2, at, cell);
     layerPriority = int(layer.a * 255.0 + 0.5);
     if (layerPriority > topPriority) {
         second = top; secondPriority = topPriority; behind = color;
         top = 4; topPriority = layerPriority; color = layer.rgb;
     } else if (layerPriority > secondPriority) { second = 4; secondPriority = layerPriority; behind = layer.rgb; }
-    layer = dotOf(nbg3, at, cell);
+    layer = dotOf(nbg3, 3, at, cell);
     layerPriority = int(layer.a * 255.0 + 0.5);
     if (layerPriority > topPriority) {
         second = top; secondPriority = topPriority; behind = color;
@@ -526,7 +583,7 @@ vec3 pixel(vec2 at) {
 
     // The fog: over the models by their distance; at its very end they give way to what is behind them, so that
     // nothing is seen to appear
-    float nearness = fog.w > 0.0 && top == 0 ? texelFetch(spritesNear, clamp(ivec2(floor(at * size.zw)), ivec2(0), ivec2(size.zw) - 1), 0).r : 0.0;
+    nearness = top == 0 ? nearness : 0.0;
     float gone = 0.0;
     if (nearness > 0.0) {
         float far = clamp((1.0 / nearness - fogMore.x) / (fogMore.z - fogMore.x), 0.0, 1.0);
@@ -566,45 +623,47 @@ vec3 pixel(vec2 at) {
     }
     // The mist lies over the models and over the scenery behind them, not over what is flat on the screen
     if (mist.y > 0.0 && (nearness > 0.0 || top == 1)) {
-        vec2 there = mistTo(at * size.xy, nearness > 0.0 ? 1.0 / nearness : fog.w);
-        vec3 tint = shown(fog.rgb, 1, cell.y);
-        tint = clamp(mix(tint * 0.9, min(tint * 1.18, vec3(1.0)), there.x) + colorOffset[1].rgb, 0.0, 1.0);
-        color = mix(color, tint, there.y);
-        if (cloud[0].w > 0.0) {
-            vec2 pixelAt = at * size.xy;
-            vec3 way = mistAhead.xyz + mistAcross.xyz * ((pixelAt.x - mistAcross.w) / mistEye.w) + mistDown.xyz * ((pixelAt.y - mistDown.w) / mistEye.w);
-            float depth = nearness > 0.0 ? 1.0 / nearness : fog.w;
-            vec3 light = clamp(shown(fog.rgb, 1, cell.y) * 1.3 + 0.04, vec3(0.0), vec3(1.0)), dark = shown(fog.rgb, 1, cell.y) * vec3(0.66, 0.72, 0.82);
-            float clear = 1.0; // (they come sorted, the nearest first)
-            vec3 sum = vec3(0.0);
-            for (int i = 0; i < 8 && cloud[i * 2].w > 0.0 && clear > 0.02; i++) {
-                float away = dot(cloud[i * 2].xyz - mistEye.xyz, mistAhead.xyz);
-                float there = smoothstep(2300.0, 1300.0, away); // (those far away are in the mist)
-                if (there > 0.0) {
-                    vec2 one = cloudTo(i, way, depth);
-                    one.y *= there * 0.88;
-                    sum += clear * one.y * clamp(mix(dark, light, one.x) + colorOffset[1].rgb, 0.0, 1.0);
-                    clear *= 1.0 - one.y;
-                }
-            }
-            color = color * clear + sum;
-        }
-    }
-    if (late.a < 0.999) {
-        color = color * late.a + clamp(late.rgb + colorOffset[0].rgb * (1.0 - late.a), 0.0, 1.0);
+        depth = nearness > 0.0 ? 1.0 / nearness : fog.w;
     }
     return color;
 }
 
 void main() {
-    int n = max(misc.y, 1);
+    int n = clamp(misc.y, 1, 4), count = n * n;
     vec2 dx = dFdx(uv), dy = dFdy(uv);
-    vec3 sum = vec3(0.0);
-    for (int j = 0; j < n; j++) {
-        for (int i = 0; i < n; i++) {
-            vec2 offset = (vec2(float(i), float(j)) + 0.5) / float(n) - 0.5;
-            sum += pixel(uv + dx * offset.x + dy * offset.y);
+    vec3 color[kMost];
+    vec4 late[kMost];
+    float nearest = 1e9, farthest = 0.0;
+    for (int k = 0; k < count; k++) {
+        vec2 offset = (vec2(float(k % n), float(k / n)) + 0.5) / float(n) - 0.5;
+        color[k] = pixel(uv + dx * offset.x + dy * offset.y, depthOf[k], late[k]);
+        if (depthOf[k] > 0.0) {
+            nearest = min(nearest, depthOf[k]);
+            farthest = max(farthest, depthOf[k]);
         }
     }
-    out_color = vec4(sum / float(n * n), 1.0);
+    if (farthest > 0.0) {
+        vec2 pixelAt = uv * size.xy;
+        int row = clamp(int(floor(pixelAt.y)), 0, int(size.y) - 1);
+        mistTo(pixelAt, count);
+        vec3 base = shown(fog.rgb, 1, row);
+        // (the clouds: once where all is about as far, else for each sample)
+        bool together = farthest < nearest * 1.03;
+        vec4 over = cloud[0].w > 0.0 && together ? cloudsTo(pixelAt, 0.5 * (nearest + farthest), row) : vec4(0.0, 0.0, 0.0, 1.0);
+        for (int k = 0; k < count; k++) {
+            if (depthOf[k] > 0.0) {
+                vec3 tint = clamp(mix(base * 0.9, min(base * 1.18, vec3(1.0)), mistOf[k].x) + colorOffset[1].rgb, 0.0, 1.0);
+                color[k] = mix(color[k], tint, mistOf[k].y);
+                if (cloud[0].w > 0.0) {
+                    vec4 one = together ? over : cloudsTo(pixelAt, depthOf[k], row);
+                    color[k] = color[k] * one.a + one.rgb;
+                }
+            }
+        }
+    }
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < count; k++) {
+        sum += late[k].a < 0.999 ? color[k] * late[k].a + clamp(late[k].rgb + colorOffset[0].rgb * (1.0 - late[k].a), 0.0, 1.0) : color[k];
+    }
+    out_color = vec4(sum / float(count), 1.0);
 }

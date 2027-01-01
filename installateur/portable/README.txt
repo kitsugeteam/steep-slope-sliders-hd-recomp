@@ -1,4 +1,4 @@
-Steep Slope Sliders HD Recomp 1.0.6, portable version for Windows
+Steep Slope Sliders HD Recomp 1.0.7, portable version for Windows
 by the Kitsuge Team - https://github.com/kitsugeteam/steep-slope-sliders-hd-recomp
 
 THE GAME IS NOT INCLUDED. You need your own copy of the Japanese Saturn disc

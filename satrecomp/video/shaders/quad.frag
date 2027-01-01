@@ -34,6 +34,10 @@ layout(location = 1) out float out_nearness;
 layout(location = 3) out float out_nearness; // (only there for the pictures Motion makes)
 #endif
 
+#if !defined(FLAT) && !defined(EFFECT)
+layout(depth_less) out float gl_FragDepth;
+#endif
+
 float cross2(vec2 a, vec2 b) {
     return a.x * b.y - a.y * b.x;
 }
@@ -257,7 +261,16 @@ vec4 smoothed(uint kind, vec2 uv, uint flags) {
         ivec2 last = ivec2(size) * 2 - 1;
         ivec2 b = min(a + 1, last);
         a = max(a, ivec2(0));
-        return mix(mix(part(a), part(ivec2(b.x, a.y)), f.x), mix(part(ivec2(a.x, b.y)), part(b), f.x), f.y);
+        // (only those that weigh something: most often one or two)
+        vec4 sum = vec4(0.0);
+        for (int i = 0; i < 4; i++) {
+            bvec2 o = bvec2((i & 1) != 0, (i & 2) != 0);
+            float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+            if (w > 0.0) {
+                sum += part(ivec2(o.x ? b.x : a.x, o.y ? b.y : a.y)) * w;
+            }
+        }
+        return sum;
     }
     if (kind == 2u && scale.y < 1.5) {
         f = clamp((f - 0.5) * 4.0 + 0.5, 0.0, 1.0);
@@ -587,6 +600,14 @@ bool paint() {
         bool shadow = (mode & 3u) == 1u;
         float cover = (mode & 1u) != 0u ? 0.5 * dust : dust;
         vec3 rgb = shadow ? vec3(0.0) : isExact ? exact : shownColor(color);
+        if (scale.y > 1.5) {
+            // (each pixel of a mesh has the night's light taken away by itself, and none is less than black: mixed before that,
+            // a shadow at night would be far blacker than what the console shows)
+            rgb = max(rgb, taken.rgb);
+            // (a plain black mesh is a shadow: the console's leaves half of the ground's own pixels to be seen. Smoothed, as much
+            // black reads as a solid disc: a little less of it)
+            cover *= mesh && (flags & 1u) != 0u && (color & 0x7FFFu) == 0u ? 0.74 : 1.0;
+        }
         out_over = vec4(rgb * cover, 1.0 - cover);
         out_veil = mesh ? vec4(0.0, 0.0, 0.0, 1.0) : out_over;
     }

@@ -14,7 +14,7 @@ namespace {
 #include "shaders.inc"
 
     struct Vertex {
-        float position[2];
+        float position[3];
         float ab[4], cd[4];
         float clip[4], clipOut[4];
         uint32_t tex[4];
@@ -170,7 +170,7 @@ bool Gpu::Init(SDL_GPUDevice *device) {
         buffer.pitch = sizeof(Vertex);
         buffer.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
         const SDL_GPUVertexAttribute attributes[] = {
-            {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(Vertex, position)},
+            {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(Vertex, position)},
             {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Vertex, ab)},
             {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Vertex, cd)},
             {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Vertex, clip)},
@@ -207,7 +207,9 @@ bool Gpu::Init(SDL_GPUDevice *device) {
         m_quadNearPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
         // (a figure's faces: hidden by its nearer ones already drawn)
         info.fragment_shader = quadFragment;
-        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL; // (the nearest is 1: more exact far away)
+        // (the nearest is 1: more exact far away. Drawn from the last of the game's order to the first, so that most of what is
+        // hidden is never worked out; of two as near, the last of its order shows all the same)
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
         info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
         m_bodyPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
         // (a translucent quad: the shader's alpha is how much of what is there it covers)
@@ -221,6 +223,7 @@ bool Gpu::Init(SDL_GPUDevice *device) {
             blend.color_blend_op = blend.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
         }
         info.depth_stencil_state.enable_depth_write = false;
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
         m_bodyVeilPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
         info.depth_stencil_state.enable_depth_test = false;
         info.fragment_shader = plain;
@@ -447,7 +450,7 @@ bool Gpu::Prepare(const Frame &frame) {
     // The VDP1's targets: enough resolution for the output (twice over, so edges can be smoothed), at most 16x
     uint32_t scale = m_fixedScale;
     if (scale == 0) {
-        scale = (m_wantedHeight * (m_fine ? 2 : 1) + frame.spriteHeight - 1) / frame.spriteHeight;
+        scale = (m_wantedHeight * (2 + m_edges) / 2 + frame.spriteHeight - 1) / frame.spriteHeight; // (half as fine again still gives four samples a pixel)
     }
     scale = std::clamp<uint32_t>(scale, 1, 16);
     if (!m_sprites[0] || frame.spriteWidth != m_spriteWidth || frame.spriteHeight != m_spriteHeight || scale != m_scale) {
@@ -511,6 +514,169 @@ bool Gpu::Prepare(const Frame &frame) {
     return true;
 }
 
+// How a quad is drawn: 1: translucent, 2: hidden by what is nearer
+int Gpu::Way(const Frame &frame, const Vdp1Event &event, const Quad &quad) {
+    const bool veil = event.kind != Vdp1Event::Kind::Effect && !(quad.flags & kQuadErase) &&
+                      (Translucent(quad.mode) || (Filters::byUse && (((quad.flags >> kQuadFilterShift) & 3) == 2 || (quad.flags & kQuadNet))));
+    return (veil ? 1 : 0) | (event.kind == Vdp1Event::Kind::Shown && (quad.body || (frame.levelDepth && (quad.flags & kQuadSpace))) ? 2 : 0);
+}
+
+// Where on the target each quad is drawn, and in which order. The shader tells for each pixel whether the quad is there, and that
+// costs the most of the whole picture: so no more than what is just around it, and the nearest first where depths are compared
+void Gpu::LayOut(const Frame &frame) {
+    const uint32_t count = static_cast<uint32_t>(frame.quads.size());
+    m_order.resize(count);
+    for (uint32_t i = 0; i < count; i++) {
+        m_order[i] = i;
+    }
+    for (const Vdp1Event &event : frame.events) {
+        const uint32_t end = std::min(event.firstQuad + event.quadCount, count);
+        for (uint32_t from = event.firstQuad, to; from < end; from = to) {
+            const int now = Way(frame, event, frame.quads[from]);
+            for (to = from + 1; to < end && Way(frame, event, frame.quads[to]) == now;) {
+                to++;
+            }
+            if (now == 2) {
+                std::reverse(m_order.begin() + from, m_order.begin() + to);
+            }
+        }
+    }
+    m_shapes.resize(count);
+    m_firstVertex.resize(count + 1);
+    m_corners.clear();
+    uint32_t vertices = 0;
+    for (uint32_t at = 0; at < count; at++) {
+        const Quad &quad = frame.quads[m_order[at]];
+        const bool space = (quad.flags & kQuadSpace) != 0;
+        Shape &shape = m_shapes[at];
+        float around[8][2]; // its corners on the screen: those in front of the camera, and where the edges come to it
+        int n = 0;
+        shape.depth = 1;
+        if (space) {
+            constexpr float kFront = 4; // (as in quad.frag)
+            float nearest = 1e9f;
+            for (int i = 0; i < 4; i++) {
+                const int j = (i + 1) & 3;
+                const float *a = quad.corner[i], *b = quad.corner[j], za = quad.nearness[i], zb = quad.nearness[j];
+                nearest = std::min(nearest, za);
+                if (za >= kFront) {
+                    around[n][0] = a[0] / za;
+                    around[n++][1] = a[1] / za;
+                }
+                if ((za >= kFront) != (zb >= kFront)) {
+                    const float way = (kFront - za) / (zb - za);
+                    around[n][0] = (a[0] + (b[0] - a[0]) * way) / kFront;
+                    around[n++][1] = (a[1] + (b[1] - a[1]) * way) / kFront;
+                }
+            }
+            // (a little more than the shader works out, never less)
+            shape.depth = std::min(kFront / std::max((nearest - quad.pull) * 0.9999f - 0.001f, kFront), 1.0f);
+        } else {
+            for (; n < 4; n++) {
+                around[n][0] = quad.corner[n][0];
+                around[n][1] = quad.corner[n][1];
+            }
+        }
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        for (int i = 0; i < n; i++) {
+            x0 = std::min(x0, around[i][0]);
+            x1 = std::max(x1, around[i][0]);
+            y0 = std::min(y0, around[i][1]);
+            y1 = std::max(y1, around[i][1]);
+        }
+        const float beside = space ? 1.0f : 0.0f; // (quad.frag, beside(): its edges reach a little past it)
+        x0 = std::max(x0 - beside, quad.clip[0]);
+        y0 = std::max(y0 - beside, quad.clip[1]);
+        x1 = std::max(x0, std::min(x1 + beside, quad.clip[2]));
+        y1 = std::max(y0, std::min(y1 + beside, quad.clip[3]));
+        shape.around[0] = x0;
+        shape.around[1] = y0;
+        shape.around[2] = x1;
+        shape.around[3] = y1;
+        shape.count = 1;
+        m_firstVertex[at] = vertices;
+        if (!(x1 > x0 && y1 > y0)) { // (nothing of it in the picture)
+            shape.count = 0;
+            continue;
+        }
+        if (m_quadWay & 1 && (x1 - x0) * (y1 - y0) > 6) {
+            // The rectangle, less what is past each side of the smallest convex shape around its corners
+            float shapeNow[16][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, cut[16][2];
+            int m = 4;
+            const auto area = [](const float (*p)[2], int of) {
+                float sum = 0;
+                for (int i = 0; i < of; i++) {
+                    const float *a = p[i], *b = p[(i + 1) % of];
+                    sum += (a[0] - p[0][0]) * (b[1] - p[0][1]) - (b[0] - p[0][0]) * (a[1] - p[0][1]);
+                }
+                return std::fabs(sum) * 0.5f;
+            };
+            float size = area(shapeNow, m);
+            for (int i = 0; i < n && m < 12; i++) {
+                for (int j = i + 1; j < n && m < 12; j++) {
+                    float nx = around[j][1] - around[i][1], ny = around[i][0] - around[j][0];
+                    const float length = std::hypot(nx, ny);
+                    if (length < 0.01f || length > 1e7f) {
+                        continue;
+                    }
+                    nx /= length;
+                    ny /= length;
+                    float low = 0, high = 0;
+                    for (int k = 0; k < n; k++) {
+                        const float d = (around[k][0] - around[i][0]) * nx + (around[k][1] - around[i][1]) * ny;
+                        low = std::min(low, d);
+                        high = std::max(high, d);
+                    }
+                    const float slack = 0.01f + length * 2e-5f;
+                    if (low < -slack && high > slack) {
+                        continue; // (it goes across: not a side)
+                    }
+                    if (high > slack) {
+                        nx = -nx;
+                        ny = -ny;
+                    }
+                    const float margin = (space ? 0.85f : 0.1f) + slack; // (all of it is where d <= margin)
+                    int kept = 0;
+                    for (int k = 0; k < m; k++) {
+                        const float *a = shapeNow[k], *b = shapeNow[(k + 1) % m];
+                        const float da = (a[0] - around[i][0]) * nx + (a[1] - around[i][1]) * ny - margin;
+                        const float db = (b[0] - around[i][0]) * nx + (b[1] - around[i][1]) * ny - margin;
+                        if (da <= 0) {
+                            cut[kept][0] = a[0];
+                            cut[kept++][1] = a[1];
+                        }
+                        if ((da <= 0) != (db <= 0)) {
+                            const float way = da / (da - db);
+                            cut[kept][0] = a[0] + (b[0] - a[0]) * way;
+                            cut[kept++][1] = a[1] + (b[1] - a[1]) * way;
+                        }
+                    }
+                    if (kept < 3) { // (wholly outside what may be drawn)
+                        m = 0;
+                        break;
+                    }
+                    const float left = area(cut, kept);
+                    if (left < size * 0.95f) { // (else not worth another triangle)
+                        memcpy(shapeNow, cut, sizeof(cut));
+                        m = kept;
+                        size = left;
+                    }
+                }
+                if (!m) {
+                    break;
+                }
+            }
+            shape.count = m;
+            shape.first = static_cast<uint32_t>(m_corners.size());
+            for (int i = 0; i < m; i++) {
+                m_corners.push_back({shapeNow[i][0], shapeNow[i][1]});
+            }
+        }
+        vertices += shape.count == 1 ? 3 : shape.count ? (shape.count - 2) * 3 : 0;
+    }
+    m_firstVertex[count] = vertices;
+}
+
 void Gpu::Draw(const Frame &frame) {
     if (!m_device || !frame.width || !frame.height || !Prepare(frame)) {
         return;
@@ -528,8 +694,8 @@ void Gpu::Draw(const Frame &frame) {
         SDL_SubmitGPUCommandBuffer(clear);
     }
     const uint32_t layerBytes = frame.width * frame.height * 4;
-    const uint32_t corners = m_quadWay & 1 ? 3 : 6;
-    const uint32_t vertexBytes = static_cast<uint32_t>(frame.quads.size() * corners * sizeof(Vertex));
+    LayOut(frame);
+    const uint32_t vertexBytes = m_firstVertex.back() * static_cast<uint32_t>(sizeof(Vertex));
     const uint32_t vramBytes = kVramWidth * kVramHeight;
     const uint32_t backRows = std::min<uint32_t>(frame.height, 512);
 
@@ -579,44 +745,9 @@ void Gpu::Draw(const Frame &frame) {
         return;
     }
 
-    // Each quad as the rectangle around it, no further than its clipping rectangle: one triangle well around the
-    // rectangle, the rest of it cut off by the shader (the clipping rectangle made that one), or two
     auto *vertex = reinterpret_cast<Vertex *>(bytes + vertexAt);
-    for (const Quad &quad : frame.quads) {
-        float x0 = quad.corner[0][0], x1 = x0, y0 = quad.corner[0][1], y1 = y0;
-        for (int i = 1; i < 4; i++) {
-            x0 = std::min(x0, quad.corner[i][0]);
-            x1 = std::max(x1, quad.corner[i][0]);
-            y0 = std::min(y0, quad.corner[i][1]);
-            y1 = std::max(y1, quad.corner[i][1]);
-        }
-        if (quad.flags & kQuadSpace) {
-            // Around what is in front of the camera: the corners there, and where the edges come to it
-            x0 = y0 = 1e9f;
-            x1 = y1 = -1e9f;
-            constexpr float kFront = 4; // (as in quad.frag)
-            auto add = [&](float x, float y, float z) {
-                x0 = std::min(x0, x / z - 1);
-                x1 = std::max(x1, x / z + 1);
-                y0 = std::min(y0, y / z - 1);
-                y1 = std::max(y1, y / z + 1);
-            };
-            for (int i = 0; i < 4; i++) {
-                const int j = (i + 1) & 3;
-                const float *a = quad.corner[i], *b = quad.corner[j], za = quad.nearness[i], zb = quad.nearness[j];
-                if (za >= kFront) {
-                    add(a[0], a[1], za);
-                }
-                if ((za >= kFront) != (zb >= kFront)) {
-                    const float at = (kFront - za) / (zb - za);
-                    add(a[0] + (b[0] - a[0]) * at, a[1] + (b[1] - a[1]) * at, kFront);
-                }
-            }
-        }
-        x0 = std::max(x0, quad.clip[0]);
-        y0 = std::max(y0, quad.clip[1]);
-        x1 = std::max(x0, std::min(x1, quad.clip[2]));
-        y1 = std::max(y0, std::min(y1, quad.clip[3]));
+    for (size_t at = 0; at < m_order.size(); at++) {
+        const Quad &quad = frame.quads[m_order[at]];
         Vertex v{};
         memcpy(v.ab, quad.corner[0], sizeof(float) * 4);
         memcpy(v.cd, quad.corner[2], sizeof(float) * 4);
@@ -637,25 +768,25 @@ void Gpu::Draw(const Frame &frame) {
         v.old[1] = quad.oldWidth | (static_cast<uint32_t>(quad.oldHeight) << 10) | (static_cast<uint32_t>(quad.oldFlags) << 18);
         v.old[2] = quad.oldColor;
         memcpy(&v.old[3], &quad.blend, sizeof(float));
-        if (corners == 3) {
-            v.clip[0] = x0;
-            v.clip[1] = y0;
-            v.clip[2] = x1;
-            v.clip[3] = y1;
-            const float wide = (x1 - x0) * 2.1f + 2, high = (y1 - y0) * 2.1f + 2;
-            const float around[3][2] = {{x0, y0}, {x0 + wide, y0}, {x0, y0 + high}};
-            for (const auto &corner : around) {
-                v.position[0] = corner[0];
-                v.position[1] = corner[1];
-                *vertex++ = v;
-            }
+        const Shape &shape = m_shapes[at];
+        v.position[2] = shape.depth;
+        const auto put = [&](float x, float y) {
+            v.position[0] = x;
+            v.position[1] = y;
+            *vertex++ = v;
+        };
+        if (shape.count == 1) { // (the rest of the triangle is cut off by the shader)
+            memcpy(v.clip, shape.around, sizeof(v.clip));
+            const float x0 = shape.around[0], y0 = shape.around[1];
+            put(x0, y0);
+            put(x0 + (shape.around[2] - x0) * 2.1f + 2, y0);
+            put(x0, y0 + (shape.around[3] - y0) * 2.1f + 2);
             continue;
         }
-        const float rect[6][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y0}, {x1, y1}, {x0, y1}};
-        for (const auto &corner : rect) {
-            v.position[0] = corner[0];
-            v.position[1] = corner[1];
-            *vertex++ = v;
+        for (uint32_t i = 2; i < shape.count; i++) {
+            put(m_corners[shape.first][0], m_corners[shape.first][1]);
+            put(m_corners[shape.first + i - 1][0], m_corners[shape.first + i - 1][1]);
+            put(m_corners[shape.first + i][0], m_corners[shape.first + i][1]);
         }
     }
     for (size_t i = 0; i < frame.vram.size(); i++) {
@@ -763,8 +894,7 @@ void Gpu::Draw(const Frame &frame) {
         SDL_PushGPUFragmentUniformData(cmd, 0, fragmentUniforms, sizeof(fragmentUniforms));
         // (in the order of the game's list: one draw for each run of opaque or of translucent quads)
         const uint32_t end = event.firstQuad + event.quadCount;
-        auto veil = [&](uint32_t i) { return !effect && !(frame.quads[i].flags & 8) && (Translucent(frame.quads[i].mode) || (Filters::byUse && (((frame.quads[i].flags >> kQuadFilterShift) & 3) == 2 || (frame.quads[i].flags & kQuadNet)))); };
-        auto way = [&](uint32_t i) { return (veil(i) ? 1 : 0) | (shown && (frame.quads[i].body || (frame.levelDepth && (frame.quads[i].flags & kQuadSpace))) ? 2 : 0); };
+        auto way = [&](uint32_t i) { return Way(frame, event, frame.quads[i]); };
         int bound = 0;
         for (uint32_t from = event.firstQuad, to; from < end; from = to) {
             const int now = way(from);
@@ -776,7 +906,7 @@ void Gpu::Draw(const Frame &frame) {
                                                   : now ? (shown ? m_veilNearPipeline : m_veilPipeline) : shown ? m_quadNearPipeline : m_quadPipeline);
                 bound = now;
             }
-            SDL_DrawGPUPrimitives(pass, (to - from) * corners, 1, from * corners, 0);
+            SDL_DrawGPUPrimitives(pass, m_firstVertex[to] - m_firstVertex[from], 1, m_firstVertex[from], 0);
         }
         SDL_EndGPURenderPass(pass);
     }
@@ -792,6 +922,14 @@ void Gpu::Draw(const Frame &frame) {
         uniforms.sprite[1] = frame.spriteMixed;
         uniforms.sprite[2] = (frame.spriteWindowUsed ? 1 : 0) | (frame.spriteWindowEnabled ? 2 : 0) |
                              (frame.spriteWindowInverted ? 4 : 0) | (frame.spritesEnabled ? 8 : 0);
+        for (int i = 1; i < 5; i++) { // (a layer with nothing in it is not even looked at: compose.frag)
+            const uint32_t *dots = frame.layers[i];
+            uint32_t any = 0;
+            for (uint32_t k = 0; k < frame.width * frame.height; k++) {
+                any |= dots[k];
+            }
+            uniforms.sprite[2] |= (any >> 24) ? 0 : 128 << i;
+        }
         uniforms.sprite[3] = static_cast<int32_t>(frame.spriteColorOffset);
         for (int i = 0; i < 4; i++) {
             uniforms.priLow[i] = frame.spritePriorities[i];

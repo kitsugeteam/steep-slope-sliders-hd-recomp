@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Tommy McLeroy. Part of satrecomp: https://github.com/tmcleroy/satrecomp
 // A VDP1 quad: drawn as the rectangle around it; everything the fragment shader needs is the same at all
 // its corners.
-layout(location = 0) in vec2 a_position;
+layout(location = 0) in vec3 a_position; // (z: the most gl_FragDepth may be in quad.frag: what is hidden is then left out before its pixels are worked out)
 layout(location = 1) in vec4 a_ab;
 layout(location = 2) in vec4 a_cd;
 layout(location = 3) in vec4 a_clip;
@@ -35,5 +35,5 @@ void main() {
     v_gouraud = a_gouraud;
     v_nearness = a_nearness;
     v_old = a_old;
-    gl_Position = vec4(a_position.x / size.x * 2.0 - 1.0, 1.0 - a_position.y / size.y * 2.0, 0.0, 1.0);
+    gl_Position = vec4(a_position.x / size.x * 2.0 - 1.0, 1.0 - a_position.y / size.y * 2.0, a_position.z, 1.0);
 }

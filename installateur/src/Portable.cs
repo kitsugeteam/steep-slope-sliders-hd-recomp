@@ -3,7 +3,7 @@
 //   --play [--windowed] [--4x3] [--data DOSSIER]                  lance le jeu construit ; pas encore construit : la fenêtre
 //   --setup                                                       la fenêtre, même si le jeu est construit
 using System; using System.Diagnostics; using System.IO; using System.Linq; using System.Reflection; using System.Runtime.InteropServices; using System.Text; using System.Threading; using System.Windows.Forms;
-[assembly: AssemblyTitle("Steep Slope Sliders HD Recomp")] [assembly: AssemblyProduct("Steep Slope Sliders HD Recomp")] [assembly: AssemblyCompany("Kitsuge Team")] [assembly: AssemblyVersion("1.0.6.0")] [assembly: AssemblyFileVersion("1.0.6.0")]
+[assembly: AssemblyTitle("Steep Slope Sliders HD Recomp")] [assembly: AssemblyProduct("Steep Slope Sliders HD Recomp")] [assembly: AssemblyCompany("Kitsuge Team")] [assembly: AssemblyVersion("1.0.7.0")] [assembly: AssemblyFileVersion("1.0.7.0")]
 namespace Kitsuge
 {
     static class Portable

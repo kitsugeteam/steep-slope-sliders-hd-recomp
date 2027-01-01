@@ -1355,7 +1355,6 @@ bool Location(Guest &guest) {
             g_choice.before[0] = g_choice.time;
             g_choice.before[1] = g_choice.weather;
             leave(0);
-            satrecomp::AskMenuSound(3);
         }
         return false;
     }
@@ -1364,7 +1363,6 @@ bool Location(Guest &guest) {
     if (pressed & (kGo | 0x0800)) {
         g_choice.open = false;
         g_choice.passed = true;
-        satrecomp::AskMenuSound(2);
         leave(0x0400);
         return false;
     }
@@ -1372,15 +1370,12 @@ bool Location(Guest &guest) {
         g_choice.open = false;
         g_choice.time = g_choice.before[0];
         g_choice.weather = g_choice.before[1];
-        satrecomp::AskMenuSound(7); // (la bulle du retour)
     } else if (pressed & 0x3000) {
         g_choice.row ^= 1;
-        satrecomp::AskMenuSound(0);
     } else if (pressed & 0xC000) {
         const int way = pressed & 0x8000 ? 1 : -1;
         value = (value + way + count) % count;
         g_choice.slide[g_choice.row] = way * kSlideTime;
-        satrecomp::AskMenuSound(0);
     }
     leave(0);
     return false;
@@ -1406,7 +1401,6 @@ bool Riders(Guest &guest) {
     if (g_board.open) {
         if (pressed & 0x8F00) { // (la droite, START, A, B ou C)
             g_board.open = false;
-            satrecomp::AskMenuSound(7);
         }
         guest.Write16(kPressed, 0xFFFF);
         return false;
@@ -1422,7 +1416,6 @@ bool Riders(Guest &guest) {
     }
     if (page == 1 && way < 0 && guest.Read32(kFirst) == 0) {
         g_board.open = true;
-        satrecomp::AskMenuSound(3);
         guest.Write16(kPressed, 0xFFFF);
         return false;
     }
