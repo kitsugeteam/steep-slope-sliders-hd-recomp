@@ -3,6 +3,8 @@
 // Shared state between the port's entry point (main.cpp) and its frontends.
 #pragma once
 
+#include "../video/motion.h"
+#include "../video/filter.h"
 #include "backend.h" // (which machine: runtime/backend.h)
 
 #include "disc_files.h"
@@ -72,6 +74,7 @@ struct Options {
     uint64_t autoSeed = 0;    // nonzero: random input (exploration), seeded
     uint64_t autoFrom = 0;    // first frame of random input
     uint32_t shotEvery = 0;
+    uint32_t shotFrom = 0; // no picture before this frame (and, without a window, none read back: much faster)
     bool headless = false;
     bool fullscreen = false;
     bool mute = false;
@@ -131,12 +134,21 @@ struct Port {
     satrecomp::sound::Generator *soundGenerator = nullptr; // what makes the sound chip's samples (sound/generator.h)
     SDL_GPUDevice *gpuDevice = nullptr;
     satrecomp::video::Gpu *gpu = nullptr;
+    satrecomp::video::Filters filters; // smoother textures (feature "smooth")
+    uint64_t drawnTo = 0; // the frames up to this one were drawn already, run ahead (RunAhead)
+    // The furthest frame run ahead, kept to be gone on from: after which frame, with which buttons, how far, which options
+    uint64_t aheadFrame = 0, aheadFeatures = 0;
+    uint32_t aheadPads = 0;
+    int aheadBy = 0, aheadRun = 0;
+    bool aheadTooDear = false; // the processor cannot keep up with what the game asks to be run ahead (auto_quality.h)
+    satrecomp::video::Motion motion; // the pictures between the game's (feature "fluid")
 
     // The in-game menu (menu.h). MenuAct does what a press in it asked for (save or load a state, in the
     // menu's slot) and closes it if that went well; MenuPicture gives the game's picture as it is shown, to
     // draw the menu over.
     Menu menu;
     void MenuAct(Menu::Action action);
+    bool updateAsked = false; // the player chose the menu's Update the game (port/update.h; the frontend tells how it goes)
     bool editTouch = false; // the player chose the menu's Edit touch layout (the frontend starts it)
     bool crtPictureAsked = false; // the player chose the menu's CRT picture (the frontend shows its test grid)
     bool buttonSetupAsked = false; // the player chose the menu's Set up buttons (the frontend opens it over the menu)

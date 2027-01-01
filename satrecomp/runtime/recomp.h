@@ -55,8 +55,8 @@ bool DumpDecodeTable(const std::string &path);
 void StateLoaded();
 // Run-ahead (port/main.cpp): the same, kept before frames that will be taken back and put back after them in
 // place of forgetting it, so that the frames that follow run exactly as they would have without them
-void KeepDispatcher();
-void PutDispatcherBack();
+void KeepDispatcher(int place = 0);
+void PutDispatcherBack(int place = 0);
 
 } // namespace satrecomp
 

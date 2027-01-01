@@ -4,7 +4,7 @@
 // and zoomed), the rotation screen RBG0 (a plane seen in perspective, with a coefficient per line or per dot)
 // and the windows that cut pixels out of them.
 //
-// Not done here (such lines are counted and reported): mosaic, vertical cell scroll, RBG1, and the deinterlace
+// Not done here (such lines are counted and reported): mosaic, RBG1, and the deinterlace
 // and transparent mesh enhancements.
 #include "renderer.h"
 
@@ -29,7 +29,8 @@ SV_INLINE uint32 Renderer::Color(uint32 index) const {
 
 void Renderer::Colors(uint32 *out) const {
     for (uint32 i = 0; i < 2048; i++) {
-        out[i] = Color(i) | 0xFF000000;
+        const uint32 color = Color(i); // (alpha: the colour's bit 15, which colour calculation can go by)
+        out[i] = (color & 0xFFFFFF) | ((color >> 31) ? 0xFF000000 : 0);
     }
 }
 
@@ -81,6 +82,8 @@ void Renderer::LayersPrepareLine(uint32 y) {
         const LineBackScreenParams &params = regs2.backScreenParams;
         const uint32 address = params.baseAddress + (params.perLine ? y * 2 : 0);
         m_backColor = ConvertRGB555to888(Color555{.u16 = Vram2Word(address)}).u32;
+        const LineBackScreenParams &line = regs2.lineScreenParams;
+        m_lineColor = Color(Vram2Word(line.baseAddress + (line.perLine ? y * 2 : 0)) & 0x7FF) & 0xFFFFFF;
     }
 
     // Line scroll (NBG0 and NBG1): a table in VRAM with a horizontal position, a vertical position and a
@@ -436,7 +439,8 @@ bool Renderer::NormalLine(uint32 index, sint32 offsetY) {
     const BGParams &bg = regs2.bgParams[index + 1];
     LayerLine &out = m_layer[index + 2];
     const uint32 width = LineWidth(); // (widescreen: the line starts that much further left in the map)
-    if (bg.mosaicEnable || (index < 2 && bg.vcellScrollEnable)) { // (not done here)
+    const bool vcell = index < 2 && bg.vcellScrollEnable;
+    if (bg.mosaicEnable || (vcell && m_check)) { // (not done here)
         if (m_check) {
             return false;
         }
@@ -447,6 +451,37 @@ bool Renderer::NormalLine(uint32 index, sint32 offsetY) {
     Fetcher &fetcher = m_fetch[index];
     uint32 fracX = scroll.fracX + bg.scrollAmountH - WideDots() * scroll.incH;
     const uint32 y = (scroll.fracY + bg.scrollAmountV + static_cast<uint32>(offsetY)) >> 8;
+
+    // Vertical cell scroll (NBG0 and NBG1): a table in VRAM with a further vertical position for each column of
+    // 8 dots; with both screens using it their entries alternate. (Entries fetched late in the VRAM access
+    // cycle, which show one column late on the hardware, are not modelled.)
+    if (vcell) {
+        const bool both = regs2.bgEnabled[0] && regs2.bgEnabled[1] && regs2.bgParams[1].vcellScrollEnable &&
+                          regs2.bgParams[2].vcellScrollEnable;
+        const uint32 step = both ? 8 : 4;
+        const uint32 table = regs2.vcellScrollTableAddress + (both && index == 1 ? 4 : 0);
+        const uint32 firstCell = ((scroll.fracX + bg.scrollAmountH) >> 8) >> 3; // (at the hardware picture's left edge)
+        const uint32 baseY = scroll.fracY + bg.scrollAmountV + static_cast<uint32>(offsetY);
+        uint32 lastColumn = 0xFFFFFFFF, columnY = 0;
+        for (uint32 x = 0; x < width; x++, fracX += scroll.incH) {
+            const uint32 column = x < WideDots() ? 0 : ((fracX >> 8) >> 3) - firstCell;
+            if (column != lastColumn) {
+                lastColumn = column;
+                columnY = (baseY + bit::extract<8, 26>(Vram2Long((table + column * step) & 0x7FFFC))) >> 8;
+            }
+            if (window[x]) {
+                out.priority[x] = 0;
+            } else if (bg.bitmap) {
+                Dot(bg, true, bg.bitmapBaseAddress, bg.bitmapSizeH, (fracX >> 8) & (bg.bitmapSizeH - 1),
+                    columnY & (bg.bitmapSizeV - 1), bg.supplBitmapPalNum, bg.supplBitmapSpecialPriority, out.color[x],
+                    out.priority[x]);
+            } else {
+                MapPixel(bg, false, bg.pageBaseAddresses, bg.pageShiftH, bg.pageShiftV, fracX >> 8, columnY, fetcher,
+                         out.color[x], out.priority[x]);
+            }
+        }
+        return true;
+    }
 
     if (bg.bitmap) {
         const uint32 dotY = y & (bg.bitmapSizeV - 1);
@@ -634,6 +669,9 @@ void Renderer::RotationParameters(uint32 y) {
             rot.KA += t.dKAst;
         }
         rot.readXst = rot.readYst = rot.readKAst = false;
+        if (m_skipPicture) {
+            continue; // (the line is not drawn)
+        }
 
         const sint32 Xsp = (static_cast<sint64>(t.A) * (rot.Xst - (t.Px << 10)) + static_cast<sint64>(t.B) * (rot.Yst - (t.Py << 10)) +
                             static_cast<sint64>(t.C) * (t.Zst - (t.Pz << 10))) >> 10;
@@ -693,7 +731,7 @@ bool Renderer::RotationLine() {
     const Vdp2Regs &state2 = m_regs2;
     const BGParams &bg = regs2.bgParams[0];
     LayerLine &out = m_layer[1];
-    if (bg.mosaicEnable || bg.lineColorScreenEnable) { // (not done here)
+    if (bg.mosaicEnable) { // (not done here)
         if (m_check) {
             return false;
         }
@@ -782,7 +820,7 @@ bool Renderer::FloorLine(float out[8]) {
                       (common.rotParamMode == RotationParamMode::Window && none(common.windowSet));
     const RotationParams &params = regs2.rotParams[0];
     const Rotation &rot = m_rot[0];
-    bool plain = setA && rot.straight && !regs2.bgEnabled[5] && !bg.bitmap && !bg.mosaicEnable && !bg.lineColorScreenEnable &&
+    bool plain = setA && rot.straight && !regs2.bgEnabled[5] && !bg.bitmap && !bg.mosaicEnable &&
                  none(bg.windowSet) && (bg.colorFormat == ColorFormat::Palette16 || bg.colorFormat == ColorFormat::Palette256) &&
                  bg.priorityMode != PriorityMode::PerDot && params.screenOverProcess != ScreenOverProcess::RepeatChar;
     for (uint32 bank = 0; bank < 4; bank++) {

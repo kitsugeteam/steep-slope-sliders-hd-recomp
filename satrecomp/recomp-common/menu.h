@@ -99,6 +99,8 @@ struct MenuCommand {
     std::string category; // the page it is on ("": the first page, where the Pages row is)
     std::string title;
     std::string description;
+    std::string value = {}; // said at the row's right, for a row that only tells something ("Earned", "12 / 60")
+    enum Star { None, Grey, Gold } star = None; // before its title: an achievement, not yet earned or earned
 };
 
 // More about a page than its name, for the pages that need it. A page is a category of features and
@@ -112,6 +114,7 @@ struct MenuPage {
     std::vector<MenuRow::Kind> rows = {};
     // Its commands first, above those rows (the Training mode page's Start, which a player comes to the page for)
     bool commandsFirst = false;
+    std::string value = {}; // said at its row's right ("7 / 24"), in place of how many are changed
 };
 
 // A tab of the tabbed menu (MenuConfig::tabs): the rows of its pages one after another (each page's under a heading of
@@ -221,6 +224,16 @@ public:
         enum Kind { None, Save, Load, Quit, Action, Command, Reset, ResetOptions } kind = None;
         int id = 0; // Action: the row's id. Command: its place in MenuConfig::commands.
     };
+
+    // What the player sees of the menu, to tell what a press did (a port's menu sounds)
+    struct Seen {
+        bool open = false, confirm = false;
+        int asked = 0; // (what wants a second press, or the reset's question; 0: nothing)
+        int tab = 0, zone = 0, at = 0;
+        std::string page, note;
+        std::vector<int> values; // (every option's, the speed, the slot and whether it is taken up, the sound)
+    };
+    Seen See() const;
 
     // What the menu shows. May be called again at any time (before each Open, say); the page and the row
     // the player was on are kept where they still exist.

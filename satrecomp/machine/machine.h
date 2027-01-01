@@ -218,6 +218,13 @@ private:
         uint32 playEnd = 0;
         uint32 buffered = 0;  // sectors read into the buffer and not taken
         uint32 bufferFAD[200] = {}; // ... their frame addresses, oldest first
+        uint8 bufferPartition[200] = {}; // ... and the buffer partition each one is in
+        uint8 driveFilter = 0; // the filter the drive's sectors go to (0xFF: none)
+        struct {
+            uint32 start = 0, count = 0; // range of frame addresses, applied when mode has bit 6
+            uint8 mode = 0;
+            uint8 pass = 0, fail = 0xFF; // the partition (pass) or filter (fail) a sector goes to; 0xFF: none
+        } filters[24];
         bool reading = false;
         bool responseTaken = true; // the last command's response has been read
         uint16 transfer[204] = {}; // words waiting at the data port: the TOC, or
@@ -230,10 +237,12 @@ private:
     void CdReset();
     uint16 CdRead(uint32 address);
     void CdWrite(uint32 address, uint16 value);
+    void CdMusicPosition();
     void CdCommand();
     void CdReport(uint8 status);
     void CdPeriodic();
-    void CdSectorRange(uint32 &first, uint32 &count);
+    uint32 CdSectorRange(uint8 (&indices)[200]) const;
+    uint8 CdFilterSector(uint32 fad) const;
     void CdResumeIfRoom();
 };
 

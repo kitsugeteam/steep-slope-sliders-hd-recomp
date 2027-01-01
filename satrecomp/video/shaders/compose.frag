@@ -14,10 +14,18 @@ layout(set = 2, binding = 4) uniform sampler2D nbg1;
 layout(set = 2, binding = 5) uniform sampler2D nbg2;
 layout(set = 2, binding = 6) uniform sampler2D nbg3;
 layout(set = 2, binding = 7) uniform sampler2D window;   // where the sprite layer is cut out
-layout(set = 2, binding = 8) uniform sampler2D back;     // per row: back screen colour; alpha 0: display off
+layout(set = 2, binding = 8) uniform sampler2D back;     // per row: back screen colour; alpha 0: display off; second column: the line colour screen
 layout(set = 2, binding = 9) uniform usampler2D vram2;   // VDP2 video memory, 1024 bytes a row
 layout(set = 2, binding = 10) uniform sampler2D floorLines; // the rotation screen, per line: [0] where its first
                                                             // and last dots look in the map, [1].x what the line is
+
+layout(set = 2, binding = 11) uniform sampler2D effect; // what NBG1 shows, drawn at this resolution (misc.w)
+
+layout(set = 2, binding = 12) uniform sampler2D effectNear; // 1 / the distance from which something hides the effect
+layout(set = 2, binding = 13) uniform sampler2D spritesNear; // 1 / the distance of the sprites on display
+
+layout(set = 2, binding = 14) uniform sampler2D over; // what is translucent over the sprites (gpu.h)
+layout(set = 2, binding = 15) uniform sampler2D veil;
 
 layout(set = 3, binding = 0, std140) uniform FragmentUniforms {
     vec4 size;      // xy: the VDP2 picture's size; zw: the sprite target's size
@@ -30,6 +38,21 @@ layout(set = 3, binding = 0, std140) uniform FragmentUniforms {
     ivec4 floorSize;     // the rotation screen: lines of a field, dots a line, flags, priority
     ivec4 floorMore;     // its colour offset, the extra bits of its character numbers and palettes, memory access
     uvec4 floorPlanes[4]; // the addresses of the 4x4 planes of its map
+    ivec4 calc;           // colour calculation: a bit a layer, flags (1 add, 2 the ratio is the second layer's), which
+                          // sprite pixels take part (priority <=, ==, >=; 3: the colour's bit 15), that priority
+    ivec4 calcRatio[2];   // per layer, 0..31
+    ivec4 calcSpriteRatio[2];
+    vec4 fog;          // over the 3D models: its colour, the distance where it is whole (0: none)
+    vec4 fogMore;      // x: where it starts; y: how dense; z: where it is at its thickest; w: how thick then
+    ivec4 backdrop;    // a picture (in effect) instead of the rotation screen's map: rows from, to; dots across; mirrored
+    vec4 backdropGain; // times this; w: is there one
+    vec4 mist;         // banks lying on the ground far away: from where, how dense (0: none), how high, seconds
+    vec4 mistEye;      // the eye; w: how many pixels one unit is at a distance of one
+    vec4 mistAcross;   // the camera's directions in the world; w: the pixel it looks at
+    vec4 mistDown;
+    vec4 mistAhead;
+    vec4 mistGround[8]; // the height of the ground (it grows downwards) at 32 distances up to the fog's end
+    vec4 cloud[16];     // two for each cloud: its middle, how high (0: none); half its length along x and z, how deep
 };
 
 layout(location = 0) out vec4 out_color;
@@ -42,6 +65,11 @@ const ivec4 kFormats[16] = ivec4[16](
     ivec4(7, 7, 1, 0),   ivec4(6, 7, 1, 0),   ivec4(6, 6, 2, 0),   ivec4(6, 0, 0, 0),
     ivec4(8, 7, 1, 0),   ivec4(8, 7, 1, 0),   ivec4(8, 6, 2, 0),   ivec4(8, 0, 0, 0));
 
+// ... and the number of the colour calculation ratio: lowest bit, bits
+const ivec2 kRatioBits[16] = ivec2[16](
+    ivec2(11, 3), ivec2(11, 2), ivec2(11, 3), ivec2(11, 2), ivec2(10, 3), ivec2(11, 1), ivec2(10, 2), ivec2(9, 3),
+    ivec2(0, 0),  ivec2(6, 1),  ivec2(0, 0),  ivec2(6, 2),  ivec2(0, 0),  ivec2(6, 1),  ivec2(0, 0),  ivec2(6, 2));
+
 int spritePriority(int index) {
     return index < 4 ? priLow[index] : priHigh[index - 4];
 }
@@ -50,33 +78,8 @@ uint vram2Byte(uint address) {
     return texelFetch(vram2, ivec2(int(address & 1023u), int((address >> 10) & 511u)), 0).r;
 }
 
-// The rotation screen at `at`, read from its map in video memory: a plane seen in perspective, each line of
-// the screen a straight line across the map. Lines are given for the original's resolution; between two of
-// them the positions are taken in between, so the plane is drawn as finely as the picture is. Returns the
-// colour, and the priority in alpha (0: nothing); negative alpha: this line is in the layer's image instead.
-vec4 floorLayer(vec2 at) {
-    int lines = floorSize.x;
-    float line = at.y * float(lines) - 0.5;
-    int l0 = clamp(int(floor(line)), 0, lines - 1), l1 = min(l0 + 1, lines - 1);
-    float kind0 = texelFetch(floorLines, ivec2(1, l0), 0).x, kind1 = texelFetch(floorLines, ivec2(1, l1), 0).x;
-    int nearest = clamp(int(floor(at.y * float(lines))), 0, lines - 1);
-    float kind = texelFetch(floorLines, ivec2(1, nearest), 0).x;
-    if (kind > 1.5) {
-        return vec4(0.0, 0.0, 0.0, -1.0);
-    }
-    if (kind < 0.5) {
-        return vec4(0.0);
-    }
-    vec4 ends;
-    if (kind0 > 0.5 && kind0 < 1.5 && kind1 > 0.5 && kind1 < 1.5) {
-        ends = mix(texelFetch(floorLines, ivec2(0, l0), 0), texelFetch(floorLines, ivec2(0, l1), 0), clamp(line - float(l0), 0.0, 1.0));
-    } else {
-        ends = texelFetch(floorLines, ivec2(0, nearest), 0);
-    }
-    float dots = float(floorSize.y);
-    vec2 where = mix(ends.xy, ends.zw, (at.x * dots - 0.5) / max(dots - 1.0, 1.0));
-    ivec2 m = ivec2(floor(where));
-
+// One dot of the rotation screen's map
+vec4 floorDot(ivec2 m) {
     int flags = floorSize.z;
     uint fourCell = uint(flags & 1);
     bool twoWord = (flags & 2) != 0, extended = (flags & 4) != 0, wide = (flags & 8) != 0;
@@ -157,6 +160,231 @@ vec4 floorLayer(vec2 at) {
     return vec4(texelFetch(colors, ivec2(int(index & 2047u), 0), 0).rgb, float(priority) / 255.0);
 }
 
+// The rotation screen at `at`, read from its map in video memory: a plane seen in perspective, each line of
+// the screen a straight line across the map. Lines are given for the original's resolution; between two of
+// them the positions are taken in between, so the plane is drawn as finely as the picture is. Returns the
+// colour, and the priority in alpha (0: nothing); negative alpha: this line is in the layer's image instead.
+vec4 floorMap(vec2 where);
+vec4 floorLayer(vec2 at) {
+    int lines = floorSize.x;
+    float line = at.y * float(lines) - 0.5;
+    int l0 = clamp(int(floor(line)), 0, lines - 1), l1 = min(l0 + 1, lines - 1);
+    float kind0 = texelFetch(floorLines, ivec2(1, l0), 0).x, kind1 = texelFetch(floorLines, ivec2(1, l1), 0).x;
+    int nearest = clamp(int(floor(at.y * float(lines))), 0, lines - 1);
+    float kind = texelFetch(floorLines, ivec2(1, nearest), 0).x;
+    if (kind > 1.5) {
+        return vec4(0.0, 0.0, 0.0, -1.0);
+    }
+    if (kind < 0.5) {
+        return vec4(0.0);
+    }
+    vec4 ends;
+    if (kind0 > 0.5 && kind0 < 1.5 && kind1 > 0.5 && kind1 < 1.5) {
+        ends = mix(texelFetch(floorLines, ivec2(0, l0), 0), texelFetch(floorLines, ivec2(0, l1), 0), clamp(line - float(l0), 0.0, 1.0));
+    } else {
+        ends = texelFetch(floorLines, ivec2(0, nearest), 0);
+    }
+    float dots = float(floorSize.y);
+    vec2 where = mix(ends.xy, ends.zw, (at.x * dots - 0.5) / max(dots - 1.0, 1.0));
+    vec4 here = floorMap(where);
+    if (backdropGain.w > 0.0 && here.a > 0.0) {
+        float row = mod(where.y, 1024.0);
+        if (backdrop.w != 0 && row >= 512.0) {
+            row = 1024.0 - row;
+        }
+        vec2 rows = vec2(backdrop.xy);
+        // (beyond its first and last rows the map is of one colour: over two dots to it)
+        float part = min(rows.x > 0.0 ? clamp((row - rows.x) * 0.5, 0.0, 1.0) : 1.0,
+                         backdrop.w == 0 && rows.y < 1024.0 ? clamp((rows.y - row) * 0.5, 0.0, 1.0) : 1.0);
+        if (part > 0.0) {
+            vec3 finer = textureLod(effect, vec2(where.x / float(backdrop.z), (row - rows.x) / (rows.y - rows.x)), 0.0).rgb;
+            here.rgb = mix(here.rgb, min(finer * backdropGain.rgb, vec3(1.0)), part);
+        }
+    }
+    return here;
+}
+vec4 floorMap(vec2 where) {
+    if (calcRatio[1].w < 2) {
+        return floorDot(ivec2(floor(where)));
+    }
+    // (a picture seen from near: soft from one dot to the next; the priority is that of the nearest dot)
+    ivec2 a = ivec2(floor(where - 0.5));
+    vec2 f = where - 0.5 - vec2(a);
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < 4; i++) {
+        ivec2 o = ivec2(i & 1, i >> 1);
+        vec4 one = floorDot(a + o);
+        sum += one.a > 0.0 ? vec4(one.rgb, 1.0) * (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) : vec4(0.0);
+    }
+    vec4 here = floorDot(ivec2(floor(where)));
+    return here.a > 0.0 && sum.a > 0.0 ? vec4(sum.rgb / sum.a, here.a) : here;
+}
+
+
+// A layer at `at`, its slanted edges cut (Scale2x), then soft over half a dot. Colours mix, priorities do not: the
+// edge of what the layer shows stays an edge, and the priority is that of the dot which weighs most
+bool same(vec4 a, vec4 b) {
+    return a == b || (a.a == 0.0 && b.a == 0.0);
+}
+vec4 half2(vec4 d[9], ivec2 q) { // the part q of the 3x3 dots d, in the image twice as large (0..5)
+    ivec2 c = clamp(q >> 1, ivec2(0), ivec2(2)), s = (q & 1) * 2 - 1;
+    vec4 here = d[c.y * 3 + c.x];
+    int x = c.x + s.x, y = c.y + s.y, bx = c.x - s.x, by = c.y - s.y;
+    if (x < 0 || x > 2 || y < 0 || y > 2) {
+        return here;
+    }
+    vec4 side = d[c.y * 3 + x], over = d[y * 3 + c.x];
+    if (!same(side, over) || same(side, here)) {
+        return here;
+    }
+    bool apart = (bx < 0 || bx > 2 || !same(d[c.y * 3 + bx], over)) && (by < 0 || by > 2 || !same(d[by * 3 + c.x], side));
+    return apart ? side : here;
+}
+vec4 dotOf(sampler2D layer, vec2 at, ivec2 cell) {
+    vec4 here = texelFetch(layer, cell, 0);
+    if (calcRatio[1].w == 0) {
+        return here;
+    }
+    ivec2 last = ivec2(size.xy) - 1;
+    vec4 d[9];
+    bool plain = true;
+    for (int i = 0; i < 9; i++) {
+        d[i] = texelFetch(layer, clamp(cell + ivec2(i % 3, i / 3) - 1, ivec2(0), last), 0);
+        plain = plain && same(d[i], here);
+    }
+    if (plain) {
+        return here;
+    }
+    vec2 where = (at * size.xy - vec2(cell) + 1.0) * 2.0 - 0.5;
+    ivec2 a = ivec2(floor(where));
+    vec2 f = clamp((where - vec2(a) - 0.5) * 2.0 + 0.5, 0.0, 1.0);
+    vec3 sum = vec3(0.0);
+    float shown = 0.0, most = 0.0, priority = 0.0;
+    for (int i = 0; i < 4; i++) {
+        ivec2 o = ivec2(i & 1, i >> 1);
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        vec4 seen = half2(d, a + o);
+        if (seen.a > 0.0) {
+            sum += seen.rgb * w;
+            shown += w;
+            if (w > most) {
+                most = w;
+                priority = seen.a;
+            }
+        }
+    }
+    return shown < 0.5 ? vec4(0.0) : vec4(sum / shown, priority);
+}
+
+// What is translucent, with nothing behind it
+vec4 alone(vec4 seen) {
+    bool some = seen.a < 0.002 || (seen.a < 0.999 && seen.r + seen.g + seen.b > 0.0);
+    return some ? vec4(min(seen.rgb / (1.0 - seen.a), vec3(1.0)), 0.0) : vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+float hash3(ivec3 p) {
+    uvec3 q = uvec3(p) * uvec3(1597334673u, 3812015801u, 2798796415u);
+    uint n = (q.x ^ q.y ^ q.z) * 1597334673u;
+    n ^= n >> 15;
+    return float((n * 2246822519u) >> 8) / 16777215.0;
+}
+float noise3(vec3 p) {
+    ivec3 i = ivec3(floor(p));
+    vec3 f = fract(p);
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(mix(mix(hash3(i), hash3(i + ivec3(1, 0, 0)), f.x), mix(hash3(i + ivec3(0, 1, 0)), hash3(i + ivec3(1, 1, 0)), f.x), f.y),
+               mix(mix(hash3(i + ivec3(0, 0, 1)), hash3(i + ivec3(1, 0, 1)), f.x), mix(hash3(i + ivec3(0, 1, 1)), hash3(i + ivec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float groundAt(float z) {
+    float at = clamp(z / fog.w, 0.0, 1.0) * 31.0;
+    int i = min(int(at), 30);
+    return mix(mistGround[i >> 2][i & 3], mistGround[(i + 1) >> 2][(i + 1) & 3], at - float(i));
+}
+// What the eye meets of the mist on its way to something `depth` away: how lit it is, how much it hides
+vec2 mistTo(vec2 pixelAt, float depth) {
+    vec3 way = mistAhead.xyz + mistAcross.xyz * ((pixelAt.x - mistAcross.w) / mistEye.w) + mistDown.xyz * ((pixelAt.y - mistDown.w) / mistEye.w);
+    float along = length(way), end = min(depth, fog.w), clear = 1.0, lit = 0.0, seen = 0.0;
+    const int kSteps = 28;
+    // (steps that grow with the distance, always at the same places: nothing swims when what is behind moves)
+    float grow = pow(fog.w / mist.x, 1.0 / float(kSteps)), z = mist.x;
+    for (int i = 0; i < kSteps && z < end && clear > 0.02; i++) {
+        float next = z * grow, middle = sqrt(z * next), part = min(next, end) - z;
+        vec3 p = mistEye.xyz + way * middle;
+        float up = groundAt(middle) - p.y;
+        // (it thins over more height the farther it is, so as much of the screen, and is less dense there)
+        float tall = mist.z + middle * 0.16;
+        if (up < tall * 3.0) {
+            vec3 q = p + vec3(mist.w * 38.0, 0.0, mist.w * 22.0);
+            // (flat and diffuse: large soft waves only, and thinner little by little with the height, so that no edge
+            // shows: a crest would look like a cloud)
+            float n = noise3(q * vec3(0.0009, 0.0007, 0.0009)) * 0.75 + noise3(q * vec3(0.0024, 0.0016, 0.0024) + 7.3) * 0.25;
+            float high = max(up, 0.0) / (tall * (0.35 + 0.5 * n));
+            float body = exp(-high * 1.6) * smoothstep(3.0, 1.5, up / tall) * (0.3 + 0.7 * smoothstep(0.2, 0.8, n));
+            float amount = 1.0 - exp(-body * mist.y / (1.0 + middle / 1800.0) * smoothstep(mist.x, mist.x * 2.6, middle) * part * along);
+            lit += clear * amount * clamp(0.45 + 0.25 * up / tall + (n - 0.5) * 0.3, 0.0, 1.0);
+            seen += clear * amount;
+            clear *= 1.0 - amount;
+        }
+        z = next;
+    }
+    return vec2(seen > 0.0 ? lit / seen : 0.0, 1.0 - clear);
+}
+
+// How dense a cloud is at p, given in its own size (a ball of radius 1): heaps of round puffs, flatter below, thin at the edge
+float cloudBody(vec3 p, vec3 q) {
+    float r = dot(p, p) + 0.9 * max(p.y, 0.0) * max(p.y, 0.0);
+    float n = noise3(q * 0.022) * 0.55 + noise3(q * 0.05 + 3.7) * 0.3 + noise3(q * 0.11 + 9.1) * 0.15;
+    return smoothstep(0.0, 0.55, 1.0 - r + (n - 0.62) * 1.5);
+}
+// The cloud `i` between the eye and something `depth` away: how lit it is, how much it hides
+vec2 cloudTo(int i, vec3 way, float depth) {
+    vec4 c = cloud[i * 2], s = cloud[i * 2 + 1];
+    float wide = length(s.xy);
+    vec3 a = vec3(s.x, 0.0, s.y) / (wide * wide), b = vec3(-s.y, 0.0, s.x) / (wide * s.z);
+    vec3 from = mistEye.xyz - c.xyz;
+    vec3 o = vec3(dot(from, a), from.y / c.w, dot(from, b)), d = vec3(dot(way, a), way.y / c.w, dot(way, b));
+    // (where the line of sight goes through the ball of radius 1.25)
+    float dd = dot(d, d), od = dot(o, d), w = od * od - dd * (dot(o, o) - 1.5625);
+    if (w <= 0.0) {
+        return vec2(0.0);
+    }
+    w = sqrt(w);
+    float near = max((-od - w) / dd, 6.0), far = min((-od + w) / dd, depth);
+    if (far <= near) {
+        return vec2(0.0);
+    }
+    const int kSteps = 22;
+    float part = (far - near) / float(kSteps), along = part * length(way), clear = 1.0, lit = 0.0, seen = 0.0;
+    vec3 wind = vec3(mist.w * 3.0, mist.w * 0.7, mist.w * 2.0) + float(i) * 37.0;
+    for (int k = 0; k < kSteps && clear > 0.02; k++) {
+        float z = near + part * (float(k) + 0.5);
+        vec3 p = o + d * z, q = mistEye.xyz + way * z + wind;
+        float body = cloudBody(p, q);
+        if (body > 0.002) {
+            // (the light comes from above, a little from one side: less of it where there is cloud on its way)
+            float over = cloudBody(p + vec3(0.12, -0.38, 0.1), q + vec3(0.12 * wide, -0.38 * c.w, 0.1 * s.z));
+            float amount = 1.0 - exp(-body * 0.02 * along);
+            lit += clear * amount * clamp(1.0 - 0.75 * over - 0.2 * p.y, 0.0, 1.0);
+            seen += clear * amount;
+            clear *= 1.0 - amount;
+        }
+    }
+    return vec2(seen > 0.0 ? lit / seen : 0.0, 1.0 - clear);
+}
+
+// The colour of a layer that lies alone, as the picture shows it: mixed with the line colour screen where the game asks so
+vec3 shown(vec3 color, int layer, int row) {
+    if ((calc.x & (1 << layer)) != 0 && ((calc.y >> (8 + layer)) & 1) != 0) {
+        vec3 line = texelFetch(back, ivec2(1, row), 0).rgb;
+        if ((calc.y & 1) != 0) {
+            return min(color + line, vec3(1.0));
+        }
+        int ratio = calcRatio[layer >> 2][layer & 3];
+        return (color * float(31 - ratio) + line * float(ratio + 1)) / 32.0;
+    }
+    return color;
+}
+
 vec3 pixel(vec2 at) {
     ivec2 cell = clamp(ivec2(floor(at * size.xy)), ivec2(0), ivec2(size.xy) - 1);
     if (cell.x < misc.z || cell.x >= int(size.x) - misc.z) {
@@ -173,6 +401,8 @@ vec3 pixel(vec2 at) {
     bool mixed = sprite.y != 0;
     bool windowUsed = (sprite.z & 1) != 0;
     vec3 spriteColor = vec3(0.0);
+    int spriteRatio = 0;
+    bool spriteMsb = (word & 0x8000u) != 0u;
     int priority = 0;
     int special = 0; // 0: nothing, 1: a pixel, 2: a shadow
     bool shadowBit = false;
@@ -196,8 +426,41 @@ vec3 pixel(vec2 at) {
             shadowBit = true;
             special = 0;
         } else {
-            spriteColor = texelFetch(colors, ivec2(int((uint(sprite.w) + colorData) & 2047u), 0), 0).rgb;
+            vec4 entry = texelFetch(colors, ivec2(int((uint(sprite.w) + colorData) & 2047u), 0), 0);
+            spriteColor = entry.rgb;
+            spriteMsb = entry.a > 0.5;
+            spriteRatio = int((word >> uint(kRatioBits[type & 15].x)) & ((1u << uint(kRatioBits[type & 15].y)) - 1u));
             priority = (special == 0 && !shadowBit) ? 0 : spritePriority(priorityIndex);
+        }
+    }
+
+    vec4 late = vec4(0.0, 0.0, 0.0, 1.0); // (what covers part of a pixel, over nothing: laid over the finished picture)
+    vec4 above = vec4(0.0, 0.0, 0.0, 1.0); // (a mesh over nothing: laid over the picture at the end)
+    if (!cut) {
+        ivec2 overAt = clamp(ivec2(floor(at * size.zw)), ivec2(0), ivec2(size.zw) - 1);
+        vec4 one = texelFetch(over, overAt, 0), other = texelFetch(veil, overAt, 0); // (the pixels of a mesh, the others)
+        one.a = 1.0 - one.a; // (from here on: how much still shows)
+        other.a = 1.0 - other.a;
+        if (one.a < 0.999 || other.a < 0.999) {
+            if (rgb && special == 1) {
+                spriteColor = 0.5 * (spriteColor * (one.a + other.a) + one.rgb + other.rgb);
+            } else if (special == 1 && one.a + other.a < 0.004) {
+                spriteColor = 0.5 * (one.rgb + other.rgb); // a colour of a palette, smoothed (quad.frag)
+            } else if (misc.x < 0 && special == 0 && one == other) {
+                late = one; // (wire netting, spray: as thin over the sky as over the ground)
+            } else {
+                // (over nothing, or over a colour of a palette, the VDP1 draws it as it is; a shadow does nothing)
+                one = alone(one);
+                other = alone(other);
+                if (one.a + other.a == 0.0) {
+                    spriteColor = 0.5 * (one.rgb + other.rgb);
+                    priority = priLow.x;
+                    special = 1;
+                    shadowBit = false;
+                } else {
+                    above = 0.5 * (one + other);
+                }
+            }
         }
     }
 
@@ -205,6 +468,9 @@ vec3 pixel(vec2 at) {
     int top = 6;
     int topPriority = 0;
     vec3 color = backColor.rgb;
+    int second = 6; // the layer behind it
+    int secondPriority = 0;
+    vec3 behind = backColor.rgb;
     if ((sprite.z & 8) != 0 && special == 1) {
         if (priority > 0) {
             top = 0;
@@ -219,19 +485,71 @@ vec3 pixel(vec2 at) {
         layer = texelFetch(rbg0, cell, 0);
     }
     layerPriority = int(layer.a * 255.0 + 0.5);
-    if (layerPriority > topPriority) { top = 1; topPriority = layerPriority; color = layer.rgb; }
-    layer = texelFetch(nbg0, cell, 0);
+    if (layerPriority > topPriority) {
+        second = top; secondPriority = topPriority; behind = color;
+        top = 1; topPriority = layerPriority; color = layer.rgb;
+    } else if (layerPriority > secondPriority) { second = 1; secondPriority = layerPriority; behind = layer.rgb; }
+    layer = dotOf(nbg0, at, cell);
     layerPriority = int(layer.a * 255.0 + 0.5);
-    if (layerPriority > topPriority) { top = 2; topPriority = layerPriority; color = layer.rgb; }
-    layer = texelFetch(nbg1, cell, 0);
+    if (layerPriority > topPriority) {
+        second = top; secondPriority = topPriority; behind = color;
+        top = 2; topPriority = layerPriority; color = layer.rgb;
+    } else if (layerPriority > secondPriority) { second = 2; secondPriority = layerPriority; behind = layer.rgb; }
+    if (misc.w > 0) {
+        ivec2 effectAt = clamp(ivec2(floor(at * size.zw)), ivec2(0), ivec2(size.zw) - 1);
+        vec4 dot = texelFetch(effect, effectAt, 0);
+        layer = dot.a > 0.0 ? vec4(dot.rgb, float(misc.w) / 255.0) : vec4(0.0);
+        float limit = texelFetch(effectNear, effectAt, 0).r;
+        if (limit > 0.0) { // (it fades over the last fifth, so that nothing cuts it in a straight line)
+            layer.rgb *= 1.0 - smoothstep(1.0, 1.25, texelFetch(spritesNear, effectAt, 0).r / limit);
+        }
+    } else {
+        layer = dotOf(nbg1, at, cell);
+    }
     layerPriority = int(layer.a * 255.0 + 0.5);
-    if (layerPriority > topPriority) { top = 3; topPriority = layerPriority; color = layer.rgb; }
-    layer = texelFetch(nbg2, cell, 0);
+    if (layerPriority > topPriority) {
+        second = top; secondPriority = topPriority; behind = color;
+        top = 3; topPriority = layerPriority; color = layer.rgb;
+    } else if (layerPriority > secondPriority) { second = 3; secondPriority = layerPriority; behind = layer.rgb; }
+    layer = dotOf(nbg2, at, cell);
     layerPriority = int(layer.a * 255.0 + 0.5);
-    if (layerPriority > topPriority) { top = 4; topPriority = layerPriority; color = layer.rgb; }
-    layer = texelFetch(nbg3, cell, 0);
+    if (layerPriority > topPriority) {
+        second = top; secondPriority = topPriority; behind = color;
+        top = 4; topPriority = layerPriority; color = layer.rgb;
+    } else if (layerPriority > secondPriority) { second = 4; secondPriority = layerPriority; behind = layer.rgb; }
+    layer = dotOf(nbg3, at, cell);
     layerPriority = int(layer.a * 255.0 + 0.5);
-    if (layerPriority > topPriority) { top = 5; topPriority = layerPriority; color = layer.rgb; }
+    if (layerPriority > topPriority) {
+        second = top; secondPriority = topPriority; behind = color;
+        top = 5; topPriority = layerPriority; color = layer.rgb;
+    } else if (layerPriority > secondPriority) { second = 5; secondPriority = layerPriority; behind = layer.rgb; }
+
+    // The fog: over the models by their distance; at its very end they give way to what is behind them, so that
+    // nothing is seen to appear
+    float nearness = fog.w > 0.0 && top == 0 ? texelFetch(spritesNear, clamp(ivec2(floor(at * size.zw)), ivec2(0), ivec2(size.zw) - 1), 0).r : 0.0;
+    float gone = 0.0;
+    if (nearness > 0.0) {
+        float far = clamp((1.0 / nearness - fogMore.x) / (fogMore.z - fogMore.x), 0.0, 1.0);
+        // (as mist: slow at first, so that no line shows where it starts, then soon thick)
+        float thick = (1.0 - exp(-fogMore.y * pow(min(far / 0.8, 1.0), 1.3))) / (1.0 - exp(-fogMore.y));
+        color = mix(color, shown(fog.rgb, 1, cell.y), thick * fogMore.w);
+        gone = fogMore.z < fog.w ? smoothstep(0.7, 1.0, 1.0 / (nearness * fog.w)) : smoothstep(0.3, 0.95, far);
+    } else if ((calc.x & (1 << top)) != 0) {
+        bool applies = top != 0 || (calc.z == 0 ? topPriority <= calc.w : calc.z == 1 ? topPriority == calc.w :
+                                    calc.z == 2 ? topPriority >= calc.w : spriteMsb);
+        if (applies) {
+            if (((calc.y >> (8 + top)) & 1) != 0) {
+                behind = texelFetch(back, ivec2(1, cell.y), 0).rgb; // the line colour screen comes between
+            }
+            if ((calc.y & 1) != 0) {
+                color = min(color + behind, vec3(1.0));
+            } else {
+                int of = (calc.y & 2) != 0 ? second : top;
+                int ratio = of == 0 ? calcSpriteRatio[spriteRatio >> 2][spriteRatio & 3] : calcRatio[of >> 2][of & 3];
+                color = (color * float(31 - ratio) + behind * float(ratio + 1)) / 32.0;
+            }
+        }
+    }
 
     // A shadow pixel of the sprite layer halves the brightness of the layer shown, if that layer takes shadows
     if (special == 2 || (!windowUsed && shadowBit)) {
@@ -241,7 +559,41 @@ vec3 pixel(vec2 at) {
             color = floor(color * 255.0) / 255.0;
         }
     }
-    return clamp(color + colorOffset[top].rgb, 0.0, 1.0);
+    color = color * above.a + above.rgb;
+    color = clamp(color + colorOffset[top].rgb, 0.0, 1.0);
+    if (gone > 0.0) {
+        color = mix(color, clamp(shown(behind, second, cell.y) + colorOffset[second].rgb, 0.0, 1.0), gone);
+    }
+    // The mist lies over the models and over the scenery behind them, not over what is flat on the screen
+    if (mist.y > 0.0 && (nearness > 0.0 || top == 1)) {
+        vec2 there = mistTo(at * size.xy, nearness > 0.0 ? 1.0 / nearness : fog.w);
+        vec3 tint = shown(fog.rgb, 1, cell.y);
+        tint = clamp(mix(tint * 0.9, min(tint * 1.18, vec3(1.0)), there.x) + colorOffset[1].rgb, 0.0, 1.0);
+        color = mix(color, tint, there.y);
+        if (cloud[0].w > 0.0) {
+            vec2 pixelAt = at * size.xy;
+            vec3 way = mistAhead.xyz + mistAcross.xyz * ((pixelAt.x - mistAcross.w) / mistEye.w) + mistDown.xyz * ((pixelAt.y - mistDown.w) / mistEye.w);
+            float depth = nearness > 0.0 ? 1.0 / nearness : fog.w;
+            vec3 light = clamp(shown(fog.rgb, 1, cell.y) * 1.3 + 0.04, vec3(0.0), vec3(1.0)), dark = shown(fog.rgb, 1, cell.y) * vec3(0.66, 0.72, 0.82);
+            float clear = 1.0; // (they come sorted, the nearest first)
+            vec3 sum = vec3(0.0);
+            for (int i = 0; i < 8 && cloud[i * 2].w > 0.0 && clear > 0.02; i++) {
+                float away = dot(cloud[i * 2].xyz - mistEye.xyz, mistAhead.xyz);
+                float there = smoothstep(2300.0, 1300.0, away); // (those far away are in the mist)
+                if (there > 0.0) {
+                    vec2 one = cloudTo(i, way, depth);
+                    one.y *= there * 0.88;
+                    sum += clear * one.y * clamp(mix(dark, light, one.x) + colorOffset[1].rgb, 0.0, 1.0);
+                    clear *= 1.0 - one.y;
+                }
+            }
+            color = color * clear + sum;
+        }
+    }
+    if (late.a < 0.999) {
+        color = color * late.a + clamp(late.rgb + colorOffset[0].rgb * (1.0 - late.a), 0.0, 1.0);
+    }
+    return color;
 }
 
 void main() {

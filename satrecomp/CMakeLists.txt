@@ -19,6 +19,12 @@ if (EXISTS "${GAME_DIR}/game.cfg")
     file(STRINGS "${GAME_DIR}/game.cfg" GAME_COMBOS REGEX "^combos[ \t]*=")
     string(REGEX REPLACE "^combos[ \t]*=[ \t]*" "" GAME_COMBOS "${GAME_COMBOS}")
 endif ()
+# game.cfg's `pad_same_names = 1`: A and B of the Saturn's pad are a gamepad's A and B (south, east), and C its X
+# (port/bindings.h), for a game whose A chooses and B goes back
+set(GAME_PAD_SAME "")
+if (EXISTS "${GAME_DIR}/game.cfg")
+    file(STRINGS "${GAME_DIR}/game.cfg" GAME_PAD_SAME REGEX "^pad_same_names[ \t]*=[ \t]*1")
+endif ()
 # The game's buttons on a touch screen (game.cfg's `touch_buttons`, named as `combos` names them: port/touch.h);
 # without, the Saturn's own
 set(GAME_TOUCH "")
@@ -76,21 +82,24 @@ endif ()
 target_sources(${GAME} PRIVATE
     ${GAME_SOURCES}
     ${PLATFORM_SOURCES}
-    port/main.cpp port/touch.cpp
+    port/main.cpp port/touch.cpp port/update.cpp
     port/disc_files.cpp port/disc_image.cpp port/soundtrack.cpp port/decoders.cpp port/content.cpp
-    port/frontend_sdl.cpp port/shading.cpp port/menu.cpp port/pictures.cpp port/hud.cpp recomp-common/menu.cpp recomp-common/settings.cpp
+    port/frontend_sdl.cpp port/shading.cpp port/menu.cpp port/pictures.cpp port/hud.cpp port/system_font.cpp recomp-common/menu.cpp recomp-common/settings.cpp
     recomp-common/arcade_screen.cpp ${NET_SOURCES}
-    video/renderer.cpp video/regs.cpp video/layers.cpp video/vdp1.cpp video/raster.cpp video/gpu.cpp
+    video/renderer.cpp video/regs.cpp video/layers.cpp video/vdp1.cpp video/raster.cpp video/gpu.cpp video/motion.cpp video/filter.cpp video/backdrop.cpp
     sound/chip.cpp sound/m68k.cpp sound/state.cpp
     machine/sh2.cpp machine/machine.cpp machine/vdp.cpp machine/cd.cpp machine/state.cpp
-    runtime/music.cpp runtime/shared_lifts.cpp runtime/backup.cpp runtime/game.cpp
+    runtime/music.cpp runtime/shared_lifts.cpp runtime/backup.cpp runtime/game.cpp runtime/achievements.cpp
     runtime/recomp.cpp
     runtime/hle_bios.cpp
     ${GEN_SOURCES}
 )
+if (GAME_PAD_SAME)
+    target_compile_definitions(${GAME} PRIVATE SATRECOMP_PAD_SAME_NAMES)
+endif ()
 target_compile_definitions(${GAME} PRIVATE SATRECOMP_OWN_MACHINE "SATRECOMP_COMBOS=\"${GAME_COMBOS}\"" "SATRECOMP_TOUCH=\"${GAME_TOUCH}\"" ${NET_DEFINITIONS})
 if (WIN32)
-    target_link_libraries(${GAME} PRIVATE iphlpapi ws2_32)
+    target_link_libraries(${GAME} PRIVATE iphlpapi ws2_32 gdi32 winhttp bcrypt)
 endif ()
 target_include_directories(${GAME} PRIVATE runtime port "${WORK_DIR}/gen")
 target_link_libraries(${GAME} PRIVATE SDL3::SDL3 ZLIB::ZLIB)
@@ -163,11 +172,11 @@ add_subdirectory("${YMIR_DIR}/libs/ymir-core" ymir-core EXCLUDE_FROM_ALL)
         port/main.cpp port/touch.cpp
         port/disc_files.cpp port/disc_image.cpp port/soundtrack.cpp port/decoders.cpp port/content.cpp
         port/video_stats.cpp
-        port/frontend_sdl.cpp port/shading.cpp port/menu.cpp port/pictures.cpp port/hud.cpp recomp-common/menu.cpp recomp-common/settings.cpp
+        port/frontend_sdl.cpp port/shading.cpp port/menu.cpp port/pictures.cpp port/hud.cpp port/system_font.cpp recomp-common/menu.cpp recomp-common/settings.cpp
         recomp-common/arcade_screen.cpp ${NET_SOURCES}
-        video/renderer.cpp video/regs.cpp video/ymir_adapter.cpp video/layers.cpp video/vdp1.cpp video/raster.cpp video/gpu.cpp
+        video/renderer.cpp video/regs.cpp video/ymir_adapter.cpp video/layers.cpp video/vdp1.cpp video/raster.cpp video/gpu.cpp video/motion.cpp video/filter.cpp video/backdrop.cpp
         sound/generator.cpp sound/chip.cpp sound/m68k.cpp sound/state.cpp
-        runtime/music.cpp runtime/shared_lifts.cpp runtime/game.cpp
+        runtime/music.cpp runtime/shared_lifts.cpp runtime/game.cpp runtime/achievements.cpp
         runtime/recomp.cpp
         runtime/hle_bios.cpp
         runtime/m68k_recomp.cpp

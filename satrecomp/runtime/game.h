@@ -14,6 +14,10 @@
 
 #include "../recomp-common/settings.h"
 
+namespace satrecomp::video {
+struct Frame;
+}
+
 namespace satrecomp {
 
 class Archive; // (state.h)
@@ -104,8 +108,18 @@ struct PictureOut {
     std::function<void(const std::string &name, const std::vector<uint8_t> &bytes, const std::string &extension)> file;
 };
 
+// Something to do in the game that is told and kept once done (runtime/achievements.cpp): the in-game menu's
+// Achievements page lists them, and a message with a star says when one is earned. The game's sources find out when.
+struct Achievement {
+    const char *id; // as kept in achievements.ini
+    const char *title;
+    const char *description;
+    int goal = 0; // for one that is counted: how many (the menu shows how far it has come)
+};
+
 struct Game {
     std::vector<Feature> features;
+    std::vector<Achievement> achievements;
     // The disc's music, for a custom soundtrack (port/soundtrack.h); none: its files go by the tracks' numbers alone
     std::vector<Song> songs;
     std::vector<SongDisc> songDiscs;
@@ -125,7 +139,22 @@ struct Game {
     // sides even where the game draws its 3D floor (a scene framed by its own borders, with whatever the scroll
     // screens hold beyond them). Not given: never.
     bool (*pillarbox)() = nullptr;
+    // On the GPU: the game may add to its picture (models it leaves out for being far) and set FrameView's fog.
+    // Before every picture is drawn, and before arrange
+    void (*scene)(video::Frame &frame) = nullptr;
+    // Widescreen, on the GPU: the game may move what it draws flat over its picture (a display that belongs at the
+    // sides). `extra`: how many pixels wider the picture is on each side. Before every picture is drawn.
+    void (*arrange)(video::Frame &frame, float extra) = nullptr;
+    // The makers' logos at the start are over: the port then tells how its settings are opened (port/welcome.h). Not given: never
+    bool (*logosDone)() = nullptr;
     void (*frame)() = nullptr;                                     // after every frame the game ran
+    // A layer of the game's own over the picture, under the port's readout: whether there is anything on it now, a
+    // number that changes with what it shows, and drawing it (32-bit pixels, red in the low byte, alpha in the high one)
+    bool (*overlayShown)() = nullptr;
+    uint64_t (*overlaySerial)() = nullptr;
+    void (*overlay)(uint32_t *pixels, int width, int height) = nullptr;
+    // Select (Back) pressed and let go of, the menu shut (held, it opens the menu): not given, it does nothing
+    void (*selectTap)() = nullptr;
     void (*state)(Archive &ar) = nullptr;                          // the game sources' own state, for save states
     // A training session is on (the game's own idea of one): the training aids (kFeatureTraining) work only
     // then. Not given: they work everywhere.
@@ -133,6 +162,10 @@ struct Game {
     // Not to run ahead now (the port's run-ahead): a moment whose workings a save state does not wholly
     // hold, so that frames run and taken back would change it. Not given: run-ahead whenever it is on.
     bool (*noRunAhead)() = nullptr;
+    // How many frames ahead the game itself wants to be run and shown (it takes that long to answer a press anyway), and
+    // what its sources noted of the pictures being made kept (false) before those frames, put back (true) after them
+    int (*runAhead)() = nullptr;
+    void (*keepNotes)(bool putBack, int place) = nullptr; // (two places: the frame itself, and the one furthest ahead)
     // Online sets (port/first_to.h: first to 3, 5 or 10 matches), read as each frame ends: the match's result, -1 no
     // fight between the two sides now (the attract show, a menu, the select), 0 a match being fought, 1 or 2 the side
     // (player 1's, player 2's) that has won the match, 3 a draw; and whether both sides are played by people (not the
@@ -171,11 +204,31 @@ void ResetFeatures();
 void TrainingAids(std::initializer_list<const char *> names);
 // Run-ahead (the port's "run_ahead" feature) is running frames that will be taken back: the game's sources
 // skip what must happen once (writing a file, keeping what is not part of their save state)
+uint64_t FeatureSerial(); // goes up at each change of an option
 bool RunningAhead();
 void SetRunningAhead(bool on);
 // Where a game's sources may write a file of their own for the player (a table to read outside the game):
 // `name` in the folder settings.ini is in. Empty when the game was started without one.
 std::string DataFilePath(const std::string &name);
+
+// Achievements, for the game's sources: earned now; a count that has come to `count` (the highest is kept; earned at its
+// goal); one of several different things done, `part` 0 to 30 (earned when as many as its goal are). Again: nothing.
+void EarnAchievement(const char *id);
+void AchievementCount(const char *id, int count);
+void AchievementMark(const char *id, int part);
+// For the port: the next one just earned, to tell (nullptr: none); all of them, for the menu
+const Achievement *NextEarned();
+struct AchievementLine {
+    const Achievement *one;
+    bool earned;
+    std::string when; // the day it was earned
+    int now;          // of its goal
+};
+std::vector<AchievementLine> AchievementList();
+// The game was moved to another moment (a state loaded, a reset): what a game's sources watch from one frame to the next
+// starts again when this number changes
+void PlayMoved();
+unsigned PlaySerial();
 
 // The readout: lines of text the game's sources want shown over the picture while it plays (a training
 // display and the like). The port draws each as a small panel.
@@ -215,6 +268,13 @@ uint64_t HudSerial(); // (goes up when the lines change)
 // The shape of the picture shown (its width for its height: 4:3, or wider in widescreen), for what is laid
 // over the game's own picture
 float PictureAspect();
+// What the player presses for a button of the Saturn pad ("a", "l"...), as it is written there: a key, or their gamepad's
+// own mark (given by the frontend; none: the Saturn's)
+void SetButtonNamer(std::string (*namer)(const std::string &button));
+std::string ButtonName(const std::string &button);
+// One of the menu's sounds asked for by the game's sources (port/menu_sounds.h's Cue); taken by the frontend, -1: none
+void AskMenuSound(int cue);
+int TakeMenuSound();
 void SetPictureAspect(float aspect);
 
 // The player's look controls as they are this frame, for a game's free camera (the window fills them in: a

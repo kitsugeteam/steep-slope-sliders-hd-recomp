@@ -260,6 +260,13 @@ void Chip::Fetch(Slot &slot) {
 
 void Chip::Envelope(Slot &slot) {
     Chip &chip = *this;
+    // (a voice long silent, in a frame run ahead: nothing about it changes)
+    if (silent && !slot.active && slot.egLevel == 0x3FF && slot.currEGLevel == 0x3FF && !slot.egBypass &&
+        (slot.egState == Slot::EGState::Decay2 || slot.egState == Slot::EGState::Release)) {
+        slot.reverse = false;
+        slot.crossedLoopStart = false;
+        return;
+    }
     if (slot.soundSource == Slot::SoundSource::SoundRAM && chip.linearInterpolation) {
         // Between the two samples, by the fraction of the position
         const sint32 phase = slot.reverse ? ~slot.currPhase : slot.currPhase;
@@ -499,6 +506,20 @@ void Chip::Step(uint32 i) {
     Chip &chip = *this;
     Dsp &dsp = chip.m_dsp;
     auto &slots = chip.m_slots;
+    if (silent) {
+        Pitch(slots[i]);
+        Advance(slots[(i - 1) & 31]);
+        Envelope(slots[(i - 3) & 31]);
+        chip.m_soundStackIndex = (chip.m_soundStackIndex + 1) & 63;
+        if (i == 31) {
+            int16_t left, right;
+            if (emit && cdAudioSource) {
+                cdAudioSource(left, right); // (the disc plays on)
+            }
+            SampleEnd();
+        }
+        return;
+    }
     Slot &s1 = slots[i], &s2 = slots[(i - 1) & 31], &s3 = slots[(i - 2) & 31], &s4 = slots[(i - 3) & 31], &s5 = slots[(i - 4) & 31],
          &s6 = slots[(i - 5) & 31], &s7 = slots[(i - 6) & 31];
 

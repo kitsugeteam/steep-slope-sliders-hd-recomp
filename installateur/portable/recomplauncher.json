@@ -1,0 +1,135 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Steep Slope Sliders HD Recomp",
+  "repo": "kitsugeteam/steep-slope-sliders-hd-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your dump of the Japanese Saturn disc (T-9112G): the .cue file with its .bin tracks beside it, or a .chd.",
+      "help": "Only the Japanese release works, with its music tracks. Your files are read, never changed.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["cue", "chd"] }]
+    },
+    {
+      "id": "bios",
+      "label": "Your Saturn BIOS (optional)",
+      "help": "512 KB file. Only gives the settings menu the console's own sounds. The game works without it.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file" }]
+    }
+  ],
+  "prepare": {
+    "program": ["SteepSlopeSlidersHD.exe"],
+    "args": ["--prepare", "--game={input:game}", "--bios={input:bios}", "--data={data}"],
+    "label": "The game is translated and compiled on this PC from your disc. It takes one to several minutes.",
+    "done": ["{data}/game/steepslopesliders.exe", "{data}/game/ready.txt"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["SteepSlopeSlidersHD.exe"],
+    "args": ["--play", "--data={data}"],
+    "opens": "game"
+  },
+  "saves": ["{data}/saves/steepslopesliders.bak", "{data}/saves/*.ini", "{data}/saves/state*"],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "saves": [{ "path": "{data}/saves" }]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/saves/settings.ini" }],
+      "new": { "features/preset": "enhanced" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "window", "label": "Window", "group": "Display", "in": "args",
+      "help": "F11 switches while playing.",
+      "choices": [
+        { "label": "Full screen", "args": [] },
+        { "label": "Window", "args": ["--windowed"] }
+      ]
+    },
+    {
+      "id": "shape", "label": "Picture", "group": "Display", "in": "args",
+      "help": "16:9 shows more of the mountain at the sides. 4:3 is the Saturn's own shape.",
+      "choices": [
+        { "label": "16:9", "args": [] },
+        { "label": "4:3", "args": ["--4x3"] }
+      ]
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Display",
+      "help": "Automatic: the screen's own, and fewer lines by itself when the graphics card cannot keep up.",
+      "choices": [
+        { "label": "Automatic", "set": { "features/resolution": "0" } },
+        { "label": "Screen's own", "set": { "features/resolution": "1" } },
+        { "label": "1440p", "set": { "features/resolution": "2" } },
+        { "label": "1080p", "set": { "features/resolution": "3" } },
+        { "label": "900p", "set": { "features/resolution": "4" } },
+        { "label": "720p", "set": { "features/resolution": "5" } },
+        { "label": "540p", "set": { "features/resolution": "6" } }
+      ],
+      "defaults": { "features/resolution": "0" }
+    },
+    {
+      "id": "edges", "label": "Smooth Edges", "group": "Display",
+      "help": "Slanted edges without steps. It is what costs the graphics card most.",
+      "choices": [
+        { "label": "On", "set": { "features/smooth_edges": "0" } },
+        { "label": "Off", "set": { "features/smooth_edges": "1" } }
+      ],
+      "defaults": { "features/smooth_edges": "0" }
+    },
+    {
+      "id": "fluid", "label": "60 Frames per Second", "group": "Enhancements",
+      "help": "The game makes 30 pictures a second; the ones in between are drawn. The game's speed does not change.",
+      "choices": [
+        { "label": "On", "set": { "features/fluid": "1" } },
+        { "label": "Off", "set": { "features/fluid": "0" } }
+      ],
+      "defaults": { "features/fluid": "1" }
+    },
+    {
+      "id": "distance", "label": "Longer View, with Mist", "group": "Enhancements",
+      "help": "The course is seen six times farther, with mist in the distance. Off: the disc's own distance and fade.",
+      "choices": [
+        { "label": "On", "set": { "features/distance": "1" } },
+        { "label": "Off", "set": { "features/distance": "0" } }
+      ],
+      "defaults": { "features/distance": "1" }
+    },
+    {
+      "id": "backdrops", "label": "HD Backdrops", "group": "Enhancements",
+      "help": "The mountains in the background, redrawn four times finer after those on the disc.",
+      "choices": [
+        { "label": "On", "set": { "features/backdrops": "1" } },
+        { "label": "Off", "set": { "features/backdrops": "0" } }
+      ],
+      "defaults": { "features/backdrops": "1" }
+    },
+    {
+      "id": "buttons", "label": "Show the Buttons", "group": "Enhancements",
+      "help": "During a run, what each button does is written on the right. A short press of Select hides them.",
+      "choices": [
+        { "label": "On", "set": { "features/buttons": "1" } },
+        { "label": "Off", "set": { "features/buttons": "0" } }
+      ],
+      "defaults": { "features/buttons": "1" }
+    }
+  ],
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "help": "Your saves, achievements and settings.", "open": "saves" }
+  ],
+  "exit_codes": {
+    "20": "Windows or an antivirus blocked the game. Allow it, or press Set Up Again on the game's page."
+  },
+  "system": {
+    "windows": { "version": "10" },
+    "minimum": { "os": "Windows 10 or 11, 64-bit", "storage": "1.1 GB free to set up, 640 MB once done" }
+  }
+}

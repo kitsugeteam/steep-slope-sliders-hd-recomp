@@ -29,9 +29,11 @@
 #include <SDL3/SDL.h>
 
 #include "i18n.h"
+#include "menu_console.h"
 #include "menu_look.h"
 #include "menu_sdl.h"
 #include "pad_input.h"
+#include "saturn_pad.h"
 #include "text.h"
 
 #include <algorithm>
@@ -62,6 +64,7 @@ struct ButtonStep {
 struct PanelLayout {
     int columns = 3;
     int rows = 2;
+    bool saturn = false; // the window look: the buttons on a diagram of the Saturn's pad (saturn_pad.h; slots X Y Z L over A B C R)
 };
 
 // An input: a gamepad's button, trigger or stick (button, axis as the port's PadInput) or a key
@@ -92,12 +95,13 @@ public:
     // (0 to 3; -1 nobody's). `current`: what an action is now for a player, on a gamepad (true) or the keyboard.
     void Start(std::vector<ButtonStep> steps, int players, std::function<int(SDL_JoystickID)> playerOf,
                std::function<PanelInput(int player, bool gamepad, int action)> current, PanelLayout layout = {}) {
-        m_layout = {std::clamp(layout.columns, 1, 6), std::clamp(layout.rows, 1, 3)};
+        m_layout = {std::clamp(layout.columns, 1, 6), std::clamp(layout.rows, 1, 3), layout.saturn};
         m_steps = std::move(steps);
         m_players = std::clamp(players, 1, 4);
         m_playerOf = std::move(playerOf);
         m_current = std::move(current);
         m_open = true;
+        m_backdrop.clear();
         m_stage = Stage::Pick;
         m_note.clear();
         m_held = PanelInput();
@@ -454,6 +458,8 @@ private:
     };
     mutable std::vector<Hit> m_hits;
     mutable float m_card[4] = {0, 0, 0, 0};
+    mutable saturn_pad::Drawing m_drawing;
+    mutable std::vector<uint32_t> m_backdrop; // (the diagram's card over the stopped game, the same each frame)
     float m_mouseX = -1, m_mouseY = -1;
     const Hit *HitAt(float x, float y) const {
         for (const Hit &hit : m_hits) {
@@ -617,7 +623,7 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
     using namespace menu_look;
     (void)ticks;
     const text::Canvas canvas{pixels, width, height};
-    const Look look = crt ? CrtLook(width, height) : WindowLook(width, height);
+    const Look look = crt ? CrtLook(width, height) : WindowLook(width, height, font != nullptr);
     const Type type{canvas, crt ? nullptr : font};
     const float u = look.u;
     const auto words = [crt](std::string s) { return crt ? Capitals(std::move(s)) : s; };
@@ -627,6 +633,7 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
     };
     const float line = text::kLineHeight;
 
+    const bool diagram = !crt && m_layout.saturn && m_layout.columns == 4 && m_layout.rows == 2;
     // The card, as the menu's: the window look's a rounded card over the darkened game, the CRT look's the screen
     float px, py, pw, ph;
     if (crt) {
@@ -636,15 +643,25 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
         ph = height - 2 * py;
     } else {
         pw = std::min(width - 32 * u, 900 * u);
-        ph = std::min(height - 48 * u, 560 * u);
+        ph = std::min(height - 48 * u, (diagram ? 652 : 560) * u);
         px = std::round((width - pw) / 2);
         py = std::round((height - ph) / 2);
     }
-    canvas.Fill(0, 0, static_cast<float>(width), static_cast<float>(height), look.shade);
-    if (crt) {
-        canvas.Fill(px, py, pw, ph, look.panel);
+    const size_t all = static_cast<size_t>(width) * height;
+    if (diagram && m_backdrop.size() == all) {
+        std::copy(m_backdrop.begin(), m_backdrop.end(), pixels);
     } else {
-        FillRound(canvas, px, py, pw, ph, 14 * u, look.panel);
+        menu_console::Shade(canvas, 0, 0, static_cast<float>(width), static_cast<float>(height), 0, look.shade, look.shade);
+        if (crt) {
+            canvas.Fill(px, py, pw, ph, look.panel);
+        } else {
+            menu_console::Shade(canvas, px, py, pw, ph, 10 * u, look.panel, look.panel);
+            menu_console::Bands(canvas, px, py, pw, ph, look.streak, 26 * u, 15 * u, 0.55f, 0.28f, 0.22f);
+            menu_console::Frame(canvas, px, py, pw, ph, 10 * u, 2 * u, look.frame, look.frameInner, u);
+        }
+        if (diagram) {
+            m_backdrop.assign(pixels, pixels + all);
+        }
     }
     const float edge = crt ? 6 * u : 28 * u;
 
@@ -744,7 +761,50 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
     struct Spot {
         float x, y, w, h;
     };
+    // On the diagram: its place (the same whatever is asked above it) and size, between the asking and the foot
+    const float padTop = py + barH + 84 * u, padRoom = py + ph - 100 * u - padTop;
+    const float unit = std::max(0.05f, std::min(padRoom / saturn_pad::kHeight, (pw - 2 * edge) / saturn_pad::kWidth));
+    const float padX = std::round(px + pw / 2 - saturn_pad::kHalf * unit), padMid = padX + saturn_pad::kHalf * unit;
+    const float padY = std::round(padTop + (padRoom - saturn_pad::kHeight * unit) / 2);
+    const float stroke = std::max(1.5f, 13 * unit);
+    if (diagram) {
+        const text::Color white = look.textColor, black = {0, 0, 0, 255};
+        m_drawing.Draw(canvas, padX, padY, unit, white, black);
+        const auto cross = [&](float in, text::Color c) {
+            const float x = padMid + saturn_pad::kCross.x * unit, yy = padY + saturn_pad::kCross.y * unit;
+            const float arm = saturn_pad::kArm * unit - in, half = saturn_pad::kArmHalf * unit - in, r = std::max(0.0f, 14 * unit - in);
+            menu_console::Shade(canvas, x - half, yy - arm, 2 * half, 2 * arm, r, c, c);
+            menu_console::Shade(canvas, x - arm, yy - half, 2 * arm, 2 * half, r, c, c);
+        };
+        cross(0, white);
+        cross(stroke, black);
+    }
+    struct Name {
+        float x, y;
+        std::string text;
+        bool lit;
+    };
+    std::vector<Name> names; // (a keyboard's keys, over all else)
     const auto spotOf = [&](PanelPlace place, int slot, Spot &spot) {
+        if (diagram && place != PanelPlace::Coin) {
+            using namespace saturn_pad;
+            const float cx = padMid + kCross.x * unit, cy = padY + kCross.y * unit, half = kArmHalf * unit - stroke, arm = kArm * unit - stroke;
+            const float in = kArmHalf * unit, deep = arm - in;
+            switch (place) {
+            case PanelPlace::Up: spot = {cx - half, cy - arm, 2 * half, deep}; return true;
+            case PanelPlace::Down: spot = {cx - half, cy + in, 2 * half, deep}; return true;
+            case PanelPlace::Left: spot = {cx - arm, cy - half, deep, 2 * half}; return true;
+            case PanelPlace::Right: spot = {cx + in, cy - half, deep, 2 * half}; return true;
+            case PanelPlace::Start:
+                spot = {padMid + (kStartX - kStartW / 2) * unit, padY + (kStartY - kStartH / 2) * unit, kStartW * unit, kStartH * unit};
+                return true;
+            default: break;
+            }
+            const Round &b = kButtons[static_cast<size_t>(std::clamp(slot, 0, 7))];
+            const float r = (b.r > 0 ? b.r : 42) * unit;
+            spot = {padMid + b.x * unit - r, padY + b.y * unit - r, 2 * r, 2 * r};
+            return true;
+        }
         switch (place) {
         case PanelPlace::Up: spot = {gx + key + gap, gy, key, key}; return true;
         case PanelPlace::Down: spot = {gx + key + gap, gy + 2 * (key + gap), key, key}; return true;
@@ -756,9 +816,14 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
         }
         return false;
     };
+    // (-1 the left shoulder's button, 1 the right one's, 0 another)
+    const auto shoulderWay = [&](int step) {
+        const ButtonStep *s = step >= 0 ? &m_steps[static_cast<size_t>(step)] : nullptr;
+        return !s || s->place != PanelPlace::Button || s->slot % 4 != 3 ? 0.0f : s->slot < 4 ? -1.0f : 1.0f;
+    };
     enum class Lit { Plain, Waiting, Set, Asked, Held };
     const auto drawKey = [&](const Spot &k, Lit lit, PanelPlace place, const std::string &label, const std::string &under, int step) {
-        text::Color fill = look.strip, edgeC = look.line, ink = look.textColor;
+        text::Color fill = diagram ? text::Color{0, 0, 0, 255} : look.strip, edgeC = diagram ? look.textColor : look.line, ink = look.textColor;
         if (step >= 0 && m_stage != Stage::Pick) {
             m_hits.push_back({k.x, k.y, k.w, k.h, HitKind::Key, step});
             if (hovered(k.x, k.y, k.w, k.h) && lit != Lit::Asked && lit != Lit::Held) {
@@ -770,7 +835,7 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
         }
         switch (lit) {
         case Lit::Plain: break;
-        case Lit::Waiting: ink = look.dim; break;
+        case Lit::Waiting: ink = diagram ? text::Color{138, 138, 144, 255} : look.dim; edgeC = diagram ? ink : edgeC; break;
         case Lit::Set: ink = look.accent; edgeC = look.accent; break;
         case Lit::Asked:
         case Lit::Held: fill = look.accent; edgeC = look.accent; ink = look.onAccent; break;
@@ -780,13 +845,34 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
             if (lit != Lit::Asked && lit != Lit::Held) {
                 Ring(canvas, k.x, k.y, k.w, k.h, ring, edgeC);
             }
+        } else if (diagram) {
+            const bool arrow = Way(place), shoulder = shoulderWay(step) != 0;
+            const bool filled = fill.r || fill.g || fill.b;
+            const float r = arrow ? 0 : std::min(k.w, k.h) / 2;
+            if (filled || !(arrow || shoulder)) {
+                menu_console::Shade(canvas, k.x, k.y, k.w, k.h, r, fill, fill);
+            }
+            if (!arrow && !shoulder) {
+                menu_console::Frame(canvas, k.x, k.y, k.w, k.h, r, stroke, edgeC);
+            }
         } else {
             FillRound(canvas, k.x, k.y, k.w, k.h, corner, edgeC);
             FillRound(canvas, k.x + ring, k.y + ring, k.w - 2 * ring, k.h - 2 * ring, std::max(0.0f, corner - ring), fill);
         }
         const float cx = k.x + k.w / 2, cy = k.y + k.h / 2;
         if (place == PanelPlace::Up || place == PanelPlace::Down || place == PanelPlace::Left || place == PanelPlace::Right) {
-            panel_draw::Arrow(canvas, cx, cy, k.h * 0.42f, place, ink);
+            panel_draw::Arrow(canvas, cx, cy, (diagram ? std::min(k.w, k.h) * 0.62f : k.h * 0.42f), place, ink);
+        } else if (diagram) {
+            const float d = place == PanelPlace::Start ? std::min(small, (k.w - 4 * stroke) / std::max(type.Width(label, 1), 1.0f))
+                                                       : (k.w > 50 * u ? 3.4f : 2.7f) * u;
+            type.Draw(std::round(cx - type.Width(label, d) / 2), std::round(cy - 3.5f * d), d, ink, label);
+            if (!under.empty()) {
+                // (L's and R's beside them, off the pad: the shoulders are narrow)
+                const float beside = shoulderWay(step) * (saturn_pad::kHalf - 92) * unit;
+                const float wide = type.Width(under, 1.6f * u) / 2 + 6 * u;
+                names.push_back({beside != 0 ? padMid + beside + (beside < 0 ? -wide : wide) : cx, beside != 0 ? cy - 8.5f * u : k.y + k.h - 5 * u, under,
+                                 lit == Lit::Asked || lit == Lit::Held});
+            }
         } else {
             const float d = place == PanelPlace::Button && under.empty() ? (crt ? u : big) : small;
             const float room = k.w - 4 * ring;
@@ -842,7 +928,13 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
         spotOf(way, 0, k);
         drawKey(k, m_stage == Stage::Test && LeverHeld(way) ? Lit::Held : Lit::Plain, way, "", "", -1);
     }
-    for (int slot = 0; slot < slots; slot++) {
+    for (const Name &name : names) {
+        const float d = 1.6f * u, w = std::round(type.Width(name.text, d) + 12 * u), h = std::round(17 * u);
+        const float x = std::round(name.x - w / 2), top = std::round(name.y);
+        menu_console::Shade(canvas, x, top, w, h, h / 2, name.lit ? look.accent : look.textColor, name.lit ? look.accent : look.textColor);
+        type.Draw(std::round(x + 6 * u), std::round(top + (h - 7 * d) / 2), d, look.onAccent, name.text);
+    }
+    for (int slot = 0; slot < slots && !diagram; slot++) {
         if (!shown[static_cast<int>(PanelPlace::Button)][slot]) {
             Spot k{};
             spotOf(PanelPlace::Button, slot, k);
@@ -869,7 +961,9 @@ inline void ButtonSetup::Draw(uint32_t *pixels, int width, int height, uint64_t 
         help[1] = i18n::Tr("Esc, Guide or Start+Select: leave, nothing changed");
         break;
     case Stage::Test:
-        help[0] = i18n::Tr("Start: keep them   Coin: set them up again");
+        help[0] = std::any_of(m_steps.begin(), m_steps.end(), [](const ButtonStep &s) { return s.place == PanelPlace::Coin; })
+                      ? i18n::Tr("Start: keep them   Coin: set them up again")
+                      : i18n::Tr("Start: keep them");
         help[2] = i18n::Tr("Click a key to set just that one");
         help[1] = i18n::Tr("Esc, Guide or Start+Select: leave, nothing changed");
         break;

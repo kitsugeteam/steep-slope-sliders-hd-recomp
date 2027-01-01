@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Tommy McLeroy. Part of satrecomp: https://github.com/tmcleroy/satrecomp
+#include "filter.h"
 #include "gpu.h"
 
 #include <algorithm>
@@ -18,6 +19,8 @@ namespace {
         float clip[4], clipOut[4];
         uint32_t tex[4];
         uint32_t gouraud[4];
+        float nearness[4];
+        uint32_t old[4];
     };
 
     struct ComposeUniforms {
@@ -29,6 +32,18 @@ namespace {
         int32_t floor[4];       // lines of a field, dots a line, flags, priority
         int32_t floorMore[4];   // colour offset, more character number bits, more palette bits, access
         uint32_t floorPlanes[16];
+        int32_t calc[4];        // colour calculation: layers, flags (1 add, 2 the second layer's ratio), sprite condition, its priority
+        int32_t calcRatio[2][4];
+        int32_t calcSpriteRatio[2][4];
+        float fog[4];           // colour, where it is whole (0: none)
+        float fogMore[4];       // where it starts, how dense, where at its thickest, how thick then
+        int32_t backdrop[4];    // the picture instead of the rotation screen's map: rows from, to; dots across; mirrored
+        float backdropGain[4];  // times this; is there one
+        float mist[4];          // from where, how dense (0: none), how high, seconds
+        float mistEye[4];       // where the eye is; how many pixels one unit is at a distance of one
+        float mistAcross[4], mistDown[4], mistAhead[4]; // the camera's directions; (w) the pixel it looks at
+        float mistGround[8][4]; // how high the ground is, at 32 distances up to the fog's end
+        float cloud[8][2][4];   // the clouds: middle, how high (0: none); half their length along x and z, how deep
     };
 
     constexpr uint32_t kVramWidth = 1024, kVramHeight = 512;
@@ -58,11 +73,21 @@ SDL_GPUShader *Gpu::Shader(SDL_GPUShaderStage stage, const unsigned char *spirv,
     return shader;
 }
 
-SDL_GPUTexture *Gpu::Texture(SDL_GPUTextureFormat format, uint32_t width, uint32_t height, bool target) {
+// (SATRECOMP_LAYERS, for a graphics chip that shows them wrong: 1 the layers of what is translucent in 16-bit floats, 2 as
+// textures a compute shader could write, which some drivers then keep uncompressed, 3 both)
+static int LayerWay() {
+    static const int way = getenv("SATRECOMP_LAYERS") ? atoi(getenv("SATRECOMP_LAYERS")) : 0;
+    return way;
+}
+static SDL_GPUTextureFormat LayerFormat() {
+    return LayerWay() & 1 ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+}
+
+SDL_GPUTexture *Gpu::Texture(SDL_GPUTextureFormat format, uint32_t width, uint32_t height, bool target, bool layer) {
     SDL_GPUTextureCreateInfo info{};
     info.type = SDL_GPU_TEXTURETYPE_2D;
     info.format = format;
-    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (target ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0);
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (target ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0) | (layer && (LayerWay() & 2) ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE : 0);
     info.width = width;
     info.height = height;
     info.layer_count_or_depth = 1;
@@ -86,12 +111,17 @@ void Gpu::Release(SDL_GPUTexture *&texture) {
 
 bool Gpu::Init(SDL_GPUDevice *device) {
     m_device = device;
+    if (const char *way = getenv("SATRECOMP_QUADS")) {
+        m_quadWay = atoi(way) & 3; // (to compare them)
+    }
     SDL_GPUShader *quadVertex = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_VERTEX, quad_vert, 0, 1);
-    SDL_GPUShader *quadFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, quad_frag, 1, 1);
+    SDL_GPUShader *quadFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, quad_frag, 2, 1);
+    SDL_GPUShader *flatFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, quad_flat_frag, 2, 1);
+    SDL_GPUShader *effectFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, quad_effect_frag, 2, 1);
     SDL_GPUShader *screenVertex = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_VERTEX, screen_vert, 0, 0);
-    SDL_GPUShader *composeFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, compose_frag, 11, 1);
+    SDL_GPUShader *composeFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, compose_frag, 16, 1);
     SDL_GPUShader *hudFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, hud_frag, 1, 0);
-    if (!quadVertex || !quadFragment || !screenVertex || !composeFragment) {
+    if (!quadVertex || !quadFragment || !flatFragment || !effectFragment || !screenVertex || !composeFragment) {
         return false;
     }
     if (hudFragment) {
@@ -116,6 +146,18 @@ bool Gpu::Init(SDL_GPUDevice *device) {
         info.target_info.num_color_targets = 1;
         m_hudPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
         SDL_ReleaseGPUShader(m_device, hudFragment);
+        SDL_GPUShader *snowVertex = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_VERTEX, snow_vert, 0, 1);
+        SDL_GPUShader *snowFragment = SATRECOMP_SHADER(SDL_GPU_SHADERSTAGE_FRAGMENT, snow_frag, 2, 1);
+        if (snowVertex && snowFragment) {
+            info.vertex_shader = snowVertex;
+            info.fragment_shader = snowFragment;
+            m_snowPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+        }
+        for (SDL_GPUShader *shader : {snowVertex, snowFragment}) {
+            if (shader) {
+                SDL_ReleaseGPUShader(m_device, shader);
+            }
+        }
         SDL_GPUSamplerCreateInfo sampler{};
         sampler.min_filter = sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
         sampler.address_mode_u = sampler.address_mode_v = sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
@@ -135,12 +177,15 @@ bool Gpu::Init(SDL_GPUDevice *device) {
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Vertex, clipOut)},
             {5, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT4, offsetof(Vertex, tex)},
             {6, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT4, offsetof(Vertex, gouraud)},
+            {7, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Vertex, nearness)},
+            {8, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT4, offsetof(Vertex, old)},
         };
         SDL_GPUColorTargetDescription target{};
         target.format = SDL_GPU_TEXTUREFORMAT_R16_UINT;
         SDL_GPUGraphicsPipelineCreateInfo info{};
+        SDL_GPUShader *const plain = m_quadWay & 2 ? flatFragment : quadFragment; // (all but figures)
         info.vertex_shader = quadVertex;
-        info.fragment_shader = quadFragment;
+        info.fragment_shader = plain;
         info.vertex_input_state.vertex_buffer_descriptions = &buffer;
         info.vertex_input_state.num_vertex_buffers = 1;
         info.vertex_input_state.vertex_attributes = attributes;
@@ -149,9 +194,53 @@ bool Gpu::Init(SDL_GPUDevice *device) {
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
         info.rasterizer_state.enable_depth_clip = true; // (no depth clamping: CreateDevice)
-        info.target_info.color_target_descriptions = &target;
-        info.target_info.num_color_targets = 1;
+        // (the framebuffer's words, what is translucent over them (two: gpu.h), and how near: only for Motion's pictures)
+        SDL_GPUColorTargetDescription all[4] = {target, {}, {}, {}};
+        all[1].format = all[2].format = LayerFormat();
+        all[3].format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
+        info.target_info.color_target_descriptions = all;
+        info.target_info.num_color_targets = 3;
         m_quadPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+        info.target_info.num_color_targets = 4;
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        m_quadNearPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+        // (a figure's faces: hidden by its nearer ones already drawn)
+        info.fragment_shader = quadFragment;
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL; // (the nearest is 1: more exact far away)
+        info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
+        m_bodyPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+        // (a translucent quad: the shader's alpha is how much of what is there it covers)
+        all[0].blend_state.enable_color_write_mask = all[3].blend_state.enable_color_write_mask = true;
+        for (int i = 1; i <= 2; i++) {
+            SDL_GPUColorTargetBlendState &blend = all[i].blend_state;
+            blend.enable_blend = true;
+            blend.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            blend.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            blend.dst_color_blendfactor = blend.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+            blend.color_blend_op = blend.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+        }
+        info.depth_stencil_state.enable_depth_write = false;
+        m_bodyVeilPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+        info.depth_stencil_state.enable_depth_test = false;
+        info.fragment_shader = plain;
+        m_veilNearPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+        info.target_info.has_depth_stencil_target = false;
+        info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+        info.target_info.num_color_targets = 3;
+        m_veilPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+        SDL_GPUColorTargetDescription both[2] = {target, {}};
+        both[1].format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
+        info.target_info.color_target_descriptions = both;
+        info.target_info.num_color_targets = 2;
+        // (an effect: colours already multiplied by how much they cover)
+        both[0].format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        both[0].blend_state.enable_blend = true;
+        both[0].blend_state.src_color_blendfactor = both[0].blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        both[0].blend_state.dst_color_blendfactor = both[0].blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        both[0].blend_state.color_blend_op = both[0].blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+        info.fragment_shader = effectFragment;
+        m_effectPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
     }
     {
         SDL_GPUColorTargetDescription target{};
@@ -169,9 +258,11 @@ bool Gpu::Init(SDL_GPUDevice *device) {
     }
     SDL_ReleaseGPUShader(m_device, quadVertex);
     SDL_ReleaseGPUShader(m_device, quadFragment);
+    SDL_ReleaseGPUShader(m_device, flatFragment);
+    SDL_ReleaseGPUShader(m_device, effectFragment);
     SDL_ReleaseGPUShader(m_device, screenVertex);
     SDL_ReleaseGPUShader(m_device, composeFragment);
-    if (!m_quadPipeline || !m_composePipeline) {
+    if (!m_quadPipeline || !m_quadNearPipeline || !m_veilPipeline || !m_veilNearPipeline || !m_bodyPipeline || !m_bodyVeilPipeline || !m_effectPipeline || !m_composePipeline) {
         fprintf(stderr, "video: pipeline: %s\n", SDL_GetError());
         return false;
     }
@@ -181,10 +272,15 @@ bool Gpu::Init(SDL_GPUDevice *device) {
     sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     sampler.address_mode_u = sampler.address_mode_v = sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     m_nearest = SDL_CreateGPUSampler(m_device, &sampler);
+    sampler.min_filter = sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
+    sampler.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+    m_across = SDL_CreateGPUSampler(m_device, &sampler);
+    const char *base = SDL_GetBasePath();
+    m_backdrops.folder = getenv("SATRECOMP_FONDS") ? getenv("SATRECOMP_FONDS") : std::string(base ? base : "") + "fonds";
 
     m_vram = Texture(SDL_GPU_TEXTUREFORMAT_R8_UINT, kVramWidth, kVramHeight, false);
     m_colors = Texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 2048, 1, false);
-    m_back = Texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 512, false);
+    m_back = Texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 2, 512, false);
     m_vram2 = Texture(SDL_GPU_TEXTUREFORMAT_R8_UINT, kVramWidth, kVramHeight, false);
     m_floorLines = Texture(SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT, 2, 512, false);
     return m_nearest && m_vram && m_colors && m_back && m_vram2 && m_floorLines;
@@ -195,11 +291,22 @@ void Gpu::Shutdown() {
         return;
     }
     SDL_WaitForGPUIdle(m_device);
+    for (SDL_GPUTexture **one : {&m_effect, &m_effectNear, &m_spritesNear}) {
+        Release(*one);
+        *one = nullptr;
+    }
     for (auto *&texture : m_sprites) {
         Release(texture);
     }
-    for (auto *&texture : m_keptSprites) {
-        Release(texture);
+    for (auto *textures : {m_keptSprites, m_over, m_veil, m_keptOver, m_keptVeil}) {
+        Release(textures[0]);
+        Release(textures[1]);
+    }
+    for (SDL_GPUGraphicsPipeline **one : {&m_veilPipeline, &m_veilNearPipeline}) {
+        if (*one) {
+            SDL_ReleaseGPUGraphicsPipeline(m_device, *one);
+            *one = nullptr;
+        }
     }
     for (auto *&texture : m_layers) {
         Release(texture);
@@ -221,6 +328,10 @@ void Gpu::Shutdown() {
     if (m_hudPipeline) {
         SDL_ReleaseGPUGraphicsPipeline(m_device, m_hudPipeline);
         m_hudPipeline = nullptr;
+    }
+    if (m_snowPipeline) {
+        SDL_ReleaseGPUGraphicsPipeline(m_device, m_snowPipeline);
+        m_snowPipeline = nullptr;
     }
     if (m_linear) {
         SDL_ReleaseGPUSampler(m_device, m_linear);
@@ -244,8 +355,29 @@ void Gpu::Shutdown() {
     if (m_nearest) {
         SDL_ReleaseGPUSampler(m_device, m_nearest);
     }
+    if (m_across) {
+        SDL_ReleaseGPUSampler(m_device, m_across);
+        m_across = nullptr;
+    }
+    Release(m_backdrop);
+    m_backdrop = nullptr;
+    m_backdropShown = nullptr;
     if (m_quadPipeline) {
         SDL_ReleaseGPUGraphicsPipeline(m_device, m_quadPipeline);
+    }
+    if (m_quadNearPipeline) {
+        SDL_ReleaseGPUGraphicsPipeline(m_device, m_quadNearPipeline);
+        m_quadNearPipeline = nullptr;
+    }
+    for (SDL_GPUGraphicsPipeline *one : {m_bodyPipeline, m_bodyVeilPipeline}) {
+        if (one) {
+            SDL_ReleaseGPUGraphicsPipeline(m_device, one);
+        }
+    }
+    Release(m_bodyDepth);
+    if (m_effectPipeline) {
+        SDL_ReleaseGPUGraphicsPipeline(m_device, m_effectPipeline);
+        m_effectPipeline = nullptr;
     }
     if (m_composePipeline) {
         SDL_ReleaseGPUGraphicsPipeline(m_device, m_composePipeline);
@@ -280,7 +412,13 @@ void Gpu::KeepSprites() {
             Release(texture);
             texture = Texture(SDL_GPU_TEXTUREFORMAT_R16_UINT, m_spriteWidth * m_scale, m_spriteHeight * m_scale, true);
         }
-        if (!m_keptSprites[0] || !m_keptSprites[1]) {
+        for (auto *textures : {m_keptOver, m_keptVeil}) {
+            for (int i = 0; i < 2; i++) {
+                Release(textures[i]);
+                textures[i] = Texture(LayerFormat(), m_spriteWidth * m_scale, m_spriteHeight * m_scale, true, true);
+            }
+        }
+        if (!m_keptSprites[0] || !m_keptSprites[1] || !m_keptOver[0] || !m_keptOver[1] || !m_keptVeil[0] || !m_keptVeil[1]) {
             return;
         }
     }
@@ -288,6 +426,8 @@ void Gpu::KeepSprites() {
     m_keptHeight = m_spriteHeight;
     m_keptScale = m_scale;
     CopySprites(m_sprites, m_keptSprites);
+    CopySprites(m_over, m_keptOver);
+    CopySprites(m_veil, m_keptVeil);
 }
 
 void Gpu::PutSpritesBack() {
@@ -298,24 +438,31 @@ void Gpu::PutSpritesBack() {
         return;
     }
     CopySprites(m_keptSprites, m_sprites);
+    CopySprites(m_keptOver, m_over);
+    CopySprites(m_keptVeil, m_veil);
 }
 
 // Textures and buffers of the sizes this frame needs
 bool Gpu::Prepare(const Frame &frame) {
-    // The VDP1's targets: enough resolution for the output (twice over, so edges can be smoothed), at most 8x
+    // The VDP1's targets: enough resolution for the output (twice over, so edges can be smoothed), at most 16x
     uint32_t scale = m_fixedScale;
     if (scale == 0) {
-        scale = (m_wantedHeight * 2 + frame.spriteHeight - 1) / frame.spriteHeight;
+        scale = (m_wantedHeight * (m_fine ? 2 : 1) + frame.spriteHeight - 1) / frame.spriteHeight;
     }
-    scale = std::clamp<uint32_t>(scale, 1, 8);
+    scale = std::clamp<uint32_t>(scale, 1, 16);
     if (!m_sprites[0] || frame.spriteWidth != m_spriteWidth || frame.spriteHeight != m_spriteHeight || scale != m_scale) {
         m_spriteWidth = frame.spriteWidth;
         m_spriteHeight = frame.spriteHeight;
         m_scale = scale;
         SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(m_device);
-        for (auto *&texture : m_sprites) {
+        for (SDL_GPUTexture **one : {&m_sprites[0], &m_sprites[1], &m_effect, &m_effectNear, &m_spritesNear, &m_over[0], &m_over[1], &m_veil[0], &m_veil[1]}) {
+            SDL_GPUTexture *&texture = *one;
             Release(texture);
-            texture = Texture(SDL_GPU_TEXTUREFORMAT_R16_UINT, m_spriteWidth * scale, m_spriteHeight * scale, true);
+            const bool near_ = one == &m_effectNear || one == &m_spritesNear;
+            const bool words = one == &m_sprites[0] || one == &m_sprites[1];
+            const bool layer = one == &m_over[0] || one == &m_over[1] || one == &m_veil[0] || one == &m_veil[1];
+            texture = Texture(layer ? LayerFormat() : near_ ? SDL_GPU_TEXTUREFORMAT_R32_FLOAT : words ? SDL_GPU_TEXTUREFORMAT_R16_UINT : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                               m_spriteWidth * scale, m_spriteHeight * scale, true, layer);
             if (!texture) {
                 return false;
             }
@@ -326,6 +473,18 @@ bool Gpu::Prepare(const Frame &frame) {
             SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &target, 1, nullptr));
         }
         SDL_SubmitGPUCommandBuffer(cmd);
+        Release(m_bodyDepth);
+        SDL_GPUTextureCreateInfo depth{};
+        depth.type = SDL_GPU_TEXTURETYPE_2D;
+        depth.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        depth.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+        depth.width = m_spriteWidth * scale;
+        depth.height = m_spriteHeight * scale;
+        depth.layer_count_or_depth = depth.num_levels = 1;
+        m_bodyDepth = SDL_CreateGPUTexture(m_device, &depth);
+        if (!m_bodyDepth) {
+            return false;
+        }
     }
     if (!m_layers[0] || frame.width != m_layerWidth || frame.height != m_layerHeight) {
         m_layerWidth = frame.width;
@@ -359,7 +518,7 @@ void Gpu::Draw(const Frame &frame) {
     m_hudApplied = false;
     if (frame.resetSprites) {
         SDL_GPUCommandBuffer *clear = SDL_AcquireGPUCommandBuffer(m_device);
-        for (SDL_GPUTexture *texture : m_sprites) {
+        for (SDL_GPUTexture *texture : {m_sprites[0], m_sprites[1], m_over[0], m_over[1], m_veil[0], m_veil[1]}) {
             SDL_GPUColorTargetInfo target{};
             target.texture = texture;
             target.load_op = SDL_GPU_LOADOP_CLEAR;
@@ -369,7 +528,8 @@ void Gpu::Draw(const Frame &frame) {
         SDL_SubmitGPUCommandBuffer(clear);
     }
     const uint32_t layerBytes = frame.width * frame.height * 4;
-    const uint32_t vertexBytes = static_cast<uint32_t>(frame.quads.size() * 6 * sizeof(Vertex));
+    const uint32_t corners = m_quadWay & 1 ? 3 : 6;
+    const uint32_t vertexBytes = static_cast<uint32_t>(frame.quads.size() * corners * sizeof(Vertex));
     const uint32_t vramBytes = kVramWidth * kVramHeight;
     const uint32_t backRows = std::min<uint32_t>(frame.height, 512);
 
@@ -390,7 +550,7 @@ void Gpu::Draw(const Frame &frame) {
         at = reserve(layerBytes);
     }
     const uint32_t windowAt = reserve(frame.width * frame.height);
-    const uint32_t backAt = reserve(512 * 4);
+    const uint32_t backAt = reserve(512 * 8);
     const uint32_t colorsAt = reserve(2048 * 4);
     const uint32_t vram2At = reserve(vramBytes);
     const uint32_t floorAt = reserve(512 * 8 * sizeof(float));
@@ -419,7 +579,8 @@ void Gpu::Draw(const Frame &frame) {
         return;
     }
 
-    // Each quad as the rectangle around it (two triangles), no further than its clipping rectangle
+    // Each quad as the rectangle around it, no further than its clipping rectangle: one triangle well around the
+    // rectangle, the rest of it cut off by the shader (the clipping rectangle made that one), or two
     auto *vertex = reinterpret_cast<Vertex *>(bytes + vertexAt);
     for (const Quad &quad : frame.quads) {
         float x0 = quad.corner[0][0], x1 = x0, y0 = quad.corner[0][1], y1 = y0;
@@ -428,6 +589,29 @@ void Gpu::Draw(const Frame &frame) {
             x1 = std::max(x1, quad.corner[i][0]);
             y0 = std::min(y0, quad.corner[i][1]);
             y1 = std::max(y1, quad.corner[i][1]);
+        }
+        if (quad.flags & kQuadSpace) {
+            // Around what is in front of the camera: the corners there, and where the edges come to it
+            x0 = y0 = 1e9f;
+            x1 = y1 = -1e9f;
+            constexpr float kFront = 4; // (as in quad.frag)
+            auto add = [&](float x, float y, float z) {
+                x0 = std::min(x0, x / z - 1);
+                x1 = std::max(x1, x / z + 1);
+                y0 = std::min(y0, y / z - 1);
+                y1 = std::max(y1, y / z + 1);
+            };
+            for (int i = 0; i < 4; i++) {
+                const int j = (i + 1) & 3;
+                const float *a = quad.corner[i], *b = quad.corner[j], za = quad.nearness[i], zb = quad.nearness[j];
+                if (za >= kFront) {
+                    add(a[0], a[1], za);
+                }
+                if ((za >= kFront) != (zb >= kFront)) {
+                    const float at = (kFront - za) / (zb - za);
+                    add(a[0] + (b[0] - a[0]) * at, a[1] + (b[1] - a[1]) * at, kFront);
+                }
+            }
         }
         x0 = std::max(x0, quad.clip[0]);
         y0 = std::max(y0, quad.clip[1]);
@@ -444,6 +628,28 @@ void Gpu::Draw(const Frame &frame) {
         v.tex[3] = quad.color;
         for (int i = 0; i < 4; i++) {
             v.gouraud[i] = quad.gouraud[i];
+            v.nearness[i] = quad.nearness[i];
+        }
+        v.old[0] = quad.oldTexture;
+        if (quad.flags & kQuadSpace && !quad.oldTexture) {
+            memcpy(&v.old[0], &quad.pull, sizeof(float));
+        }
+        v.old[1] = quad.oldWidth | (static_cast<uint32_t>(quad.oldHeight) << 10) | (static_cast<uint32_t>(quad.oldFlags) << 18);
+        v.old[2] = quad.oldColor;
+        memcpy(&v.old[3], &quad.blend, sizeof(float));
+        if (corners == 3) {
+            v.clip[0] = x0;
+            v.clip[1] = y0;
+            v.clip[2] = x1;
+            v.clip[3] = y1;
+            const float wide = (x1 - x0) * 2.1f + 2, high = (y1 - y0) * 2.1f + 2;
+            const float around[3][2] = {{x0, y0}, {x0 + wide, y0}, {x0, y0 + high}};
+            for (const auto &corner : around) {
+                v.position[0] = corner[0];
+                v.position[1] = corner[1];
+                *vertex++ = v;
+            }
+            continue;
         }
         const float rect[6][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y0}, {x1, y1}, {x0, y1}};
         for (const auto &corner : rect) {
@@ -461,12 +667,20 @@ void Gpu::Draw(const Frame &frame) {
     for (uint32_t i = 0; i < frame.width * frame.height; i++) {
         bytes[windowAt + i] = frame.spriteWindow[i] ? 255 : 0;
     }
-    memcpy(bytes + backAt, frame.back, backRows * 4);
+    for (uint32_t row = 0; row < backRows; row++) { // (two columns: the back screen, the line colour screen)
+        memcpy(bytes + backAt + row * 8, frame.back + row, 4);
+        memcpy(bytes + backAt + row * 8 + 4, frame.lineColors + row, 4);
+    }
     memcpy(bytes + colorsAt, frame.colors, 2048 * 4);
     memcpy(bytes + vram2At, frame.floor.vram, vramBytes);
     memcpy(bytes + floorAt, frame.floor.lines, 512 * 8 * sizeof(float));
     SDL_UnmapGPUTransferBuffer(m_device, m_transfer);
 
+    float gain[3];
+    const Backdrop *backdrop = frame.backdrops && !frame.effect ? m_backdrops.Find(frame, gain) : nullptr;
+    if (backdrop && !ShowBackdrop(*backdrop)) {
+        backdrop = nullptr;
+    }
     SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(m_device);
     auto uploadTexture = [&](SDL_GPUCopyPass *pass, SDL_GPUTexture *texture, uint32_t at, uint32_t width, uint32_t height) {
         SDL_GPUTextureTransferInfo source{};
@@ -492,7 +706,7 @@ void Gpu::Draw(const Frame &frame) {
             uploadTexture(pass, m_layers[i], layerAt[i], frame.width, frame.height);
         }
         uploadTexture(pass, m_window, windowAt, frame.width, frame.height);
-        uploadTexture(pass, m_back, backAt, 1, 512);
+        uploadTexture(pass, m_back, backAt, 2, 512);
         uploadTexture(pass, m_colors, colorsAt, 2048, 1);
         uploadTexture(pass, m_vram2, vram2At, kVramWidth, kVramHeight);
         uploadTexture(pass, m_floorLines, floorAt, 2, 512);
@@ -500,35 +714,70 @@ void Gpu::Draw(const Frame &frame) {
     }
 
     // The VDP1's work, in the order it happened
+    static constexpr uint8_t kSpriteColorBits[16] = {11, 11, 11, 11, 10, 11, 10, 9, 7, 6, 6, 6, 8, 8, 8, 8}; // (compose.frag)
     const float vertexUniforms[4] = {static_cast<float>(m_spriteWidth), static_cast<float>(m_spriteHeight), 0, 0};
-    const float fragmentUniforms[4] = {static_cast<float>(m_scale), 0, 0, 0};
+    const auto taken = [&](int c) { return Filters::byUse ? std::max(0.0f, -frame.colorOffset[0][c] / 255.0f) : 0.0f; };
+    const float fragmentUniforms[8] = {static_cast<float>(m_scale), frame.smooth ? (Filters::byUse ? 2.0f : 1.0f) : 0.0f,
+                                       static_cast<float>((1u << kSpriteColorBits[frame.spriteType & 15]) - 1), static_cast<float>(frame.spriteColorOffset),
+                                       taken(0), taken(1), taken(2), 0};
     for (const Vdp1Event &event : frame.events) {
         if (event.kind == Vdp1Event::Kind::Swap) {
             std::swap(m_sprites[0], m_sprites[1]);
+            std::swap(m_over[0], m_over[1]);
+            std::swap(m_veil[0], m_veil[1]);
             continue;
         }
-        const bool erase = event.kind == Vdp1Event::Kind::Erase;
+        const bool erase = event.kind == Vdp1Event::Kind::Erase, effect = event.kind == Vdp1Event::Kind::Effect;
+        const bool shown = event.kind == Vdp1Event::Kind::Shown;
         if (!erase) {
             SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
             uploadTexture(pass, m_vram, vramAt[event.vram], kVramWidth, kVramHeight);
             SDL_EndGPUCopyPass(pass);
         }
-        if (!event.quadCount) {
+        if (!event.quadCount && !event.clear) {
             continue;
         }
-        SDL_GPUColorTargetInfo target{};
-        target.texture = m_sprites[erase ? 0 : 1];
-        target.load_op = SDL_GPU_LOADOP_LOAD;
+        SDL_GPUColorTargetInfo targets[4] = {}, &target = targets[0];
+        const int which = erase || shown ? 0 : 1;
+        target.texture = effect ? m_effect : m_sprites[which];
+        target.load_op = event.clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
         target.store_op = SDL_GPU_STOREOP_STORE;
-        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
-        SDL_BindGPUGraphicsPipeline(pass, m_quadPipeline);
+        targets[1] = targets[2] = targets[3] = target;
+        targets[1].texture = effect ? m_effectNear : m_over[which];
+        targets[2].texture = m_veil[which];
+        targets[3].texture = m_spritesNear;
+        SDL_GPUDepthStencilTargetInfo depth{};
+        depth.texture = m_bodyDepth;
+        depth.clear_depth = 0;
+        depth.load_op = SDL_GPU_LOADOP_CLEAR;
+        depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+        depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+        depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, targets, effect ? 2 : shown ? 4 : 3, shown ? &depth : nullptr);
+        SDL_BindGPUGraphicsPipeline(pass, effect ? m_effectPipeline : shown ? m_quadNearPipeline : m_quadPipeline);
         const SDL_GPUBufferBinding binding{m_vertices, 0};
         SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
-        const SDL_GPUTextureSamplerBinding sampler{m_vram, m_nearest};
-        SDL_BindGPUFragmentSamplers(pass, 0, &sampler, 1);
+        const SDL_GPUTextureSamplerBinding samplers[2] = {{m_vram, m_nearest}, {m_colors, m_nearest}};
+        SDL_BindGPUFragmentSamplers(pass, 0, samplers, 2);
         SDL_PushGPUVertexUniformData(cmd, 0, vertexUniforms, sizeof(vertexUniforms));
         SDL_PushGPUFragmentUniformData(cmd, 0, fragmentUniforms, sizeof(fragmentUniforms));
-        SDL_DrawGPUPrimitives(pass, event.quadCount * 6, 1, event.firstQuad * 6, 0);
+        // (in the order of the game's list: one draw for each run of opaque or of translucent quads)
+        const uint32_t end = event.firstQuad + event.quadCount;
+        auto veil = [&](uint32_t i) { return !effect && !(frame.quads[i].flags & 8) && (Translucent(frame.quads[i].mode) || (Filters::byUse && (((frame.quads[i].flags >> kQuadFilterShift) & 3) == 2 || (frame.quads[i].flags & kQuadNet)))); };
+        auto way = [&](uint32_t i) { return (veil(i) ? 1 : 0) | (shown && (frame.quads[i].body || (frame.levelDepth && (frame.quads[i].flags & kQuadSpace))) ? 2 : 0); };
+        int bound = 0;
+        for (uint32_t from = event.firstQuad, to; from < end; from = to) {
+            const int now = way(from);
+            for (to = from + 1; to < end && way(to) == now;) {
+                to++;
+            }
+            if (now != bound) {
+                SDL_BindGPUGraphicsPipeline(pass, now & 2 ? (now & 1 ? m_bodyVeilPipeline : m_bodyPipeline)
+                                                  : now ? (shown ? m_veilNearPipeline : m_veilPipeline) : shown ? m_quadNearPipeline : m_quadPipeline);
+                bound = now;
+            }
+            SDL_DrawGPUPrimitives(pass, (to - from) * corners, 1, from * corners, 0);
+        }
         SDL_EndGPURenderPass(pass);
     }
 
@@ -568,28 +817,238 @@ void Gpu::Draw(const Frame &frame) {
         uniforms.floorMore[2] = static_cast<int32_t>(floor.morePalette);
         uniforms.floorMore[3] = floor.access;
         memcpy(uniforms.floorPlanes, floor.planes, sizeof(uniforms.floorPlanes));
+        uniforms.calc[0] = static_cast<int32_t>(frame.calcEnable);
+        uniforms.calc[1] = (frame.calcAdd ? 1 : 0) | (frame.calcRatioOfSecond ? 2 : 0) | static_cast<int32_t>(frame.calcLine << 8);
+        uniforms.calc[2] = frame.calcSpriteCondition;
+        uniforms.calc[3] = frame.calcSpritePriority;
+        for (int i = 0; i < 8; i++) {
+            uniforms.calcRatio[i >> 2][i & 3] = i < 7 ? frame.calcRatio[i] : frame.smooth ? (Filters::byUse ? 2 : 1) : 0; // (the last: smoother layers; 2: the rotation screen too)
+            uniforms.calcSpriteRatio[i >> 2][i & 3] = frame.calcSpriteRatio[i];
+        }
         // (several samples a pixel when the VDP1's target has more pixels than the output shows)
         const uint32_t samples = std::clamp<uint32_t>((m_spriteHeight * m_scale + m_outputHeight / 2) / m_outputHeight, 1, 4);
+        uniforms.misc[0] |= frame.levelDepth ? INT32_MIN : 0; // (compose.frag, `late`)
         uniforms.misc[1] = static_cast<int32_t>(samples);
         uniforms.misc[2] = static_cast<int32_t>(frame.blankSides);
+        uniforms.misc[3] = frame.effect ? frame.nbg1Priority : 0;
 
+        if (frame.fogEnd > 0) {
+            float color[3];
+            Backdrops::Horizon(frame, color);
+            std::copy(color, color + 3, uniforms.fog);
+            uniforms.fog[3] = frame.fogEnd;
+            uniforms.fogMore[0] = frame.fogStart;
+            uniforms.fogMore[1] = frame.fogDensity;
+            uniforms.fogMore[2] = frame.fogWhole > 0 ? frame.fogWhole : frame.fogEnd;
+            uniforms.fogMore[3] = frame.fogMost;
+            const Frame::Mist &mist = frame.mist;
+            if (mist.density > 0 && mist.focal > 0 && !mist.ground.empty()) {
+                const float *c = mist.camera;
+                // (none before a black sky: it would only put out the stars)
+                const float light = color[0] * 0.3f + color[1] * 0.59f + color[2] * 0.11f;
+                const float set[4] = {mist.start, mist.density * std::clamp((light - 0.1f) / 0.1f, 0.0f, 1.0f), mist.height, mist.time};
+                std::copy(set, set + 4, uniforms.mist);
+                for (int axis = 0; axis < 3; axis++) {
+                    uniforms.mistEye[axis] = -(c[axis] * c[3] + c[4 + axis] * c[7] + c[8 + axis] * c[11]);
+                    uniforms.mistAcross[axis] = c[axis];
+                    uniforms.mistDown[axis] = c[4 + axis];
+                    uniforms.mistAhead[axis] = c[8 + axis];
+                }
+                // (the eight nearest that are not behind, the nearest first)
+                std::vector<std::pair<float, const std::array<float, 7> *>> clouds;
+                for (const auto &cloud : mist.clouds) {
+                    const float ahead = c[8] * cloud[0] + c[9] * cloud[1] + c[10] * cloud[2] + c[11];
+                    if (ahead > -300) {
+                        clouds.push_back({ahead, &cloud});
+                    }
+                }
+                std::sort(clouds.begin(), clouds.end());
+                for (size_t i = 0; i < std::min<size_t>(clouds.size(), 8); i++) {
+                    const auto &cloud = *clouds[i].second;
+                    const float place[2][4] = {{cloud[0], cloud[1], cloud[2], cloud[5]}, {cloud[3], cloud[4], cloud[6], 0}};
+                    memcpy(uniforms.cloud[i], place, sizeof(place));
+                }
+                uniforms.mistEye[3] = mist.focal;
+                uniforms.mistAcross[3] = mist.center[0] + 0.5f;
+                uniforms.mistDown[3] = mist.center[1] + 0.5f;
+                // The ground's height at each distance: that of the places about there, the most those in view
+                for (int i = 0; i < 32; i++) {
+                    const float z = frame.fogEnd * static_cast<float>(i) / 31.0f, wide = 300 + z * 0.12f;
+                    double sum = 0, weight = 0;
+                    for (const auto &g : mist.ground) {
+                        const float gx = c[0] * g[0] + c[1] * g[1] + c[2] * g[2] + c[3], gz = c[8] * g[0] + c[9] * g[1] + c[10] * g[2] + c[11];
+                        const double aside = gx / (900 + 0.6 * std::fabs(gz)), off = (gz - z) / wide;
+                        // (never quite nothing, so that where no place is near the nearest ones decide)
+                        const double w = std::exp(-aside * aside) * (std::exp(-off * off) + 1e-4 / (1 + off * off)) + 1e-12;
+                        sum += w * g[1];
+                        weight += w;
+                    }
+                    uniforms.mistGround[i >> 2][i & 3] = static_cast<float>(sum / weight);
+                }
+            }
+        }
+        if (backdrop) {
+            uniforms.backdrop[0] = backdrop->top;
+            uniforms.backdrop[1] = backdrop->bottom;
+            uniforms.backdrop[2] = backdrop->period;
+            uniforms.backdrop[3] = backdrop->mirror;
+            std::copy(gain, gain + 3, uniforms.backdropGain);
+            uniforms.backdropGain[3] = 1;
+        }
         SDL_GPUColorTargetInfo target{};
         target.texture = m_output;
         target.load_op = SDL_GPU_LOADOP_DONT_CARE;
         target.store_op = SDL_GPU_STOREOP_STORE;
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
         SDL_BindGPUGraphicsPipeline(pass, m_composePipeline);
-        const SDL_GPUTextureSamplerBinding samplers[11] = {
+        const SDL_GPUTextureSamplerBinding samplers[16] = {
             {m_sprites[0], m_nearest}, {m_colors, m_nearest},    {m_layers[0], m_nearest},  {m_layers[1], m_nearest},
             {m_layers[2], m_nearest},  {m_layers[3], m_nearest}, {m_layers[4], m_nearest},  {m_window, m_nearest},
             {m_back, m_nearest},       {m_vram2, m_nearest},     {m_floorLines, m_nearest},
+            {backdrop ? m_backdrop : m_effect, backdrop ? m_across : m_nearest}, {m_effectNear, m_nearest}, {m_spritesNear, m_nearest},
+            {m_over[0], m_nearest},    {m_veil[0], m_nearest},
         };
-        SDL_BindGPUFragmentSamplers(pass, 0, samplers, 11);
+        SDL_BindGPUFragmentSamplers(pass, 0, samplers, 16);
         SDL_PushGPUFragmentUniformData(cmd, 0, &uniforms, sizeof(uniforms));
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
     }
-    SDL_SubmitGPUCommandBuffer(cmd);
+    DrawSnow(frame, cmd);
+    // (without a window nothing makes the program wait for the GPU: pictures would pile up in memory, gigabytes of them)
+    if (++m_unshown >= 3) {
+        m_unshown = 0;
+        if (SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd)) {
+            SDL_WaitForGPUFences(m_device, true, &fence, 1);
+            SDL_ReleaseGPUFence(m_device, fence);
+        }
+    } else {
+        SDL_SubmitGPUCommandBuffer(cmd);
+    }
+}
+
+// Falling snow over the picture just made (snow.vert): two boxes of flakes, a small one near the eye and a large one
+void Gpu::DrawSnow(const Frame &frame, SDL_GPUCommandBuffer *cmd) {
+    const Frame::Mist &mist = frame.mist;
+    if (!m_snowPipeline || mist.snow <= 0 || mist.focal <= 0 || frame.fogEnd <= 0) {
+        m_snowed = false;
+        return;
+    }
+    const auto eye = [](const float *c, int axis) { return -(c[axis] * c[3] + c[4 + axis] * c[7] + c[8 + axis] * c[11]); };
+    const float *now = mist.camera, *before = m_snowBefore;
+    float apart = 0, turned = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        const float d = eye(now, axis) - eye(before, axis);
+        apart += d * d;
+        turned += now[8 + axis] * before[8 + axis];
+    }
+    const float passed = mist.time - m_snowTime;
+    if (!m_snowed || apart > 60 * 60 || turned < 0.95f || passed < 0 || passed > 0.1f) { // (another shot)
+        before = now;
+    }
+    SDL_GPUColorTargetInfo target{};
+    target.texture = m_output;
+    target.load_op = SDL_GPU_LOADOP_LOAD;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
+    SDL_BindGPUGraphicsPipeline(pass, m_snowPipeline);
+    const SDL_GPUTextureSamplerBinding samplers[2] = {{m_sprites[0], m_nearest}, {m_spritesNear, m_nearest}};
+    SDL_BindGPUFragmentSamplers(pass, 0, samplers, 2);
+    const float fragment[8] = {frame.colorOffset[1][0] / 255.0f, frame.colorOffset[1][1] / 255.0f, frame.colorOffset[1][2] / 255.0f, 0,
+                               static_cast<float>(m_outputWidth), static_cast<float>(m_outputHeight), 0, 0};
+    SDL_PushGPUFragmentUniformData(cmd, 0, fragment, sizeof(fragment));
+    static constexpr struct { float side, flake, strong; uint32_t count; } kBoxes[2] = {{900, 1.5f, 0.95f, 16000}, {300, 0.8f, 0.95f, 5000}};
+    for (const auto &box : kBoxes) {
+        float vertex[11][4] = {};
+        const float *cameras[2] = {now, before};
+        for (int c = 0; c < 2; c++) {
+            for (int axis = 0; axis < 3; axis++) {
+                vertex[c * 4][axis] = eye(cameras[c], axis);
+                for (int row = 0; row < 3; row++) {
+                    vertex[c * 4 + 1 + row][axis] = cameras[c][row * 4 + axis];
+                }
+            }
+        }
+        vertex[0][3] = mist.focal;
+        vertex[1][3] = mist.center[0] + 0.5f;
+        vertex[2][3] = mist.center[1] + 0.5f;
+        vertex[3][3] = box.side;
+        vertex[4][3] = box.flake;
+        static constexpr double kWind[3] = {26, 62, 15}; // (units a second; y grows downwards)
+        for (int axis = 0; axis < 3; axis++) {
+            vertex[8][axis] = static_cast<float>(std::fmod(kWind[axis] * mist.time, box.side * 3.0));
+            vertex[9][axis] = before == now ? 0.0f : static_cast<float>(kWind[axis] * passed);
+        }
+        vertex[9][3] = std::fmod(mist.time, 6000.0f);
+        vertex[10][0] = static_cast<float>(frame.width);
+        vertex[10][1] = static_cast<float>(frame.height);
+        vertex[10][2] = static_cast<float>(m_outputHeight) / static_cast<float>(frame.height);
+        vertex[10][3] = box.strong;
+        SDL_PushGPUVertexUniformData(cmd, 0, vertex, sizeof(vertex));
+        SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(static_cast<float>(box.count) * std::min(mist.snow, 1.0f)) * 6, 1, 0, 0);
+    }
+    SDL_EndGPURenderPass(pass);
+    std::copy(now, now + 12, m_snowBefore);
+    m_snowTime = mist.time;
+    m_snowed = true;
+}
+
+// The picture of a backdrop, made ready to show
+bool Gpu::ShowBackdrop(const Backdrop &backdrop) {
+    if (m_backdropShown == &backdrop) {
+        return m_backdrop != nullptr;
+    }
+    m_backdropShown = &backdrop;
+    if (getenv("SATRECOMP_FONDS_DIT")) { // (debugging aid)
+        fprintf(stderr, "backdrop: %s\n", backdrop.name.c_str());
+    }
+    if (m_backdrop) {
+        SDL_WaitForGPUIdle(m_device);
+        Release(m_backdrop);
+        m_backdrop = nullptr;
+    }
+    std::vector<uint8_t> pixels;
+    if (!backdrop.Pixels(pixels)) {
+        return false;
+    }
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = backdrop.width;
+    info.height = backdrop.height;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    SDL_GPUTexture *texture = SDL_CreateGPUTexture(m_device, &info);
+    SDL_GPUTransferBufferCreateInfo way{};
+    way.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    way.size = static_cast<uint32_t>(pixels.size());
+    SDL_GPUTransferBuffer *buffer = SDL_CreateGPUTransferBuffer(m_device, &way);
+    void *bytes = buffer ? SDL_MapGPUTransferBuffer(m_device, buffer, false) : nullptr;
+    if (texture && bytes) {
+        memcpy(bytes, pixels.data(), pixels.size());
+        SDL_UnmapGPUTransferBuffer(m_device, buffer);
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(m_device);
+        SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureTransferInfo source{};
+        source.transfer_buffer = buffer;
+        source.pixels_per_row = backdrop.width;
+        source.rows_per_layer = backdrop.height;
+        SDL_GPUTextureRegion region{};
+        region.texture = texture;
+        region.w = backdrop.width;
+        region.h = backdrop.height;
+        region.d = 1;
+        SDL_UploadToGPUTexture(pass, &source, &region, false);
+        SDL_EndGPUCopyPass(pass);
+        SDL_SubmitGPUCommandBuffer(cmd);
+        m_backdrop = texture;
+    } else {
+        Release(texture);
+    }
+    if (buffer) {
+        SDL_ReleaseGPUTransferBuffer(m_device, buffer);
+    }
+    return m_backdrop != nullptr;
 }
 
 bool Gpu::Download(SDL_GPUTexture *texture, uint32_t width, uint32_t height, uint32_t bytesPerPixel, void *out) {
@@ -1026,11 +1485,16 @@ void Gpu::SizeFor(int width, int height) {
         SetOutputSize(static_cast<uint32_t>(static_cast<float>(lines) * m_aspect + 0.5f) * times, lines * times);
         return;
     }
-    const SDL_FRect where = Fit(width, height);
+    SDL_FRect where = Fit(width, height);
+    if (m_mostLines && where.h > static_cast<float>(m_mostLines) && m_shape != kShapeCrt) {
+        where.w = std::round(where.w * static_cast<float>(m_mostLines) / where.h);
+        where.h = static_cast<float>(m_mostLines);
+    }
     SetOutputSize(static_cast<uint32_t>(where.w), static_cast<uint32_t>(where.h));
 }
 
 void Gpu::Present(SDL_Window *window) {
+    m_unshown = 0;
     if (!(m_overlayShown && m_overlay)) {
         ApplyHud();
     }

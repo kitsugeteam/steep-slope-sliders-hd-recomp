@@ -51,10 +51,18 @@ inline void Ring(const Canvas &canvas, float x, float y, float w, float h, float
 struct Type {
     const Canvas &canvas;
     const recomp::MenuFont *font;
+    Color shadow{0, 0, 0, 0}; // (under the letters, `shift` to the right and down: none when clear)
+    float shift = 0;
     float Width(const std::string &s, float dot) const {
         return font ? font->Width(s.c_str(), 7 * dot) : text::TextWidth(s.c_str(), dot);
     }
     void Draw(float x, float y, float dot, Color c, const std::string &s) const {
+        if (shadow.a) {
+            Letters(x + shift, y + shift, dot, shadow, s);
+        }
+        Letters(x, y, dot, c, s);
+    }
+    void Letters(float x, float y, float dot, Color c, const std::string &s) const {
         if (font) {
             font->Draw(canvas.pixels, canvas.width, canvas.height, x, y, 7 * dot, Packed(c), s.c_str());
         } else {
@@ -152,7 +160,7 @@ struct Type {
         const int clipH = std::max(1, static_cast<int>(std::ceil(text::kLineHeight * dot)) + padTop + 2);
         std::vector<uint32_t> buf(static_cast<size_t>(clipW) * clipH, 0u);
         const Canvas sub{buf.data(), clipW, clipH};
-        const Type subType{sub, font};
+        const Type subType{sub, font, shadow, shift};
         subType.Draw(-offset, static_cast<float>(padTop), dot, c, s);
         Composite(buf, clipW, clipH, static_cast<int>(std::round(x)), static_cast<int>(std::round(y)) - padTop);
     }
@@ -187,7 +195,7 @@ struct Type {
         const int clipH = std::max(1, static_cast<int>(std::ceil(maxHeight))) + padTop;
         std::vector<uint32_t> buf(static_cast<size_t>(clipW) * clipH, 0u);
         const Canvas sub{buf.data(), clipW, clipH};
-        const Type subType{sub, font};
+        const Type subType{sub, font, shadow, shift};
         float yy = static_cast<float>(padTop) - offset;
         for (const std::string &line : lines) {
             if (yy + lineStep >= 0 && yy <= static_cast<float>(clipH) + 4 * dot) {
@@ -222,38 +230,66 @@ inline std::string Capitals(std::string s) {
 struct Look {
     bool crt;
     float u;          // a unit: a pixel of the window look at 720 lines, a board pixel of the CRT look
-    float dot, small; // the dot font's dot for the rows and for the small text
+    float dot, small, title; // the dot font's dot for the rows and for the small text
     float rowHeight, headingHeight, barHeight, tabsHeight, footHeight;
     Color shade, panel, strip, line, textColor, dim, accent, onAccent, value, changed, danger, dangerFill, focusFill, pane;
+    // The window look's own (menu_console.h): the lower ends of what goes from one colour to another, the frames, the panel
+    // of the rows, the bands of light, the switches
+    Color focusLow, dangerLow, paneLow, list, listLow, frame, frameInner, streak, listStreak, paneStreak, plate, plateLow, track, trackOn, ballOn, ballOff,
+        screen, screenLow, screenInk, chrome, chromeLow, told;
 };
 
-inline Look WindowLook(int width, int height) {
+// (`smooth`: with the host's font, whose letters may be of any size; the dot font's dots are whole pixels)
+inline Look WindowLook(int width, int height, bool smooth = false) {
     // (as the height allows, and no larger than a narrow width allows: a stood-up picture's narrow one)
     const float u = std::max(std::min(height / 720.0f, width / 800.0f), 0.5f);
     Look look{};
     look.crt = false;
     look.u = u;
-    look.dot = std::max(1.0f, std::round(2 * u));
-    look.small = look.dot;
-    look.rowHeight = 38 * u;
+    look.dot = smooth ? 2.3f * u : std::max(1.0f, std::round(2 * u));
+    look.small = smooth ? 1.9f * u : look.dot;
+    look.title = smooth ? 3 * u : look.dot + (look.dot >= 2 ? 1 : 0);
+    look.rowHeight = 40 * u;
     look.headingHeight = 30 * u;
     look.barHeight = 60 * u;
     look.tabsHeight = 48 * u;
     look.footHeight = 40 * u;
-    look.shade = {7, 9, 12, 170};
-    look.panel = {13, 16, 22, 246};
-    look.strip = {15, 19, 26, 255};
-    look.line = {37, 44, 56, 255};
-    look.textColor = {232, 236, 242, 255};
-    look.dim = {141, 151, 168, 255};
-    look.accent = {124, 196, 255, 255};
-    look.onAccent = {8, 17, 28, 255};
-    look.value = {159, 211, 255, 255};
-    look.changed = {124, 196, 255, 255};
-    look.danger = {240, 176, 168, 255};
-    look.dangerFill = {92, 38, 36, 255};
-    look.focusFill = {26, 36, 49, 255};
-    look.pane = {15, 19, 26, 255};
+    look.shade = {0, 0, 8, 150};
+    look.panel = {6, 6, 14, 250};
+    look.strip = {6, 6, 14, 255};
+    look.line = {70, 66, 128, 255};
+    look.textColor = {246, 246, 252, 255};
+    look.dim = {170, 166, 204, 255};
+    look.accent = {255, 214, 48, 255};
+    look.onAccent = {20, 16, 48, 255};
+    look.value = {112, 240, 232, 255};
+    look.changed = {236, 200, 72, 255};
+    look.danger = {255, 150, 158, 255};
+    look.dangerFill = {196, 30, 46, 255};
+    look.dangerLow = {140, 18, 34, 255};
+    look.focusFill = {140, 118, 96, 245};
+    look.focusLow = {112, 92, 76, 245};
+    look.pane = {156, 26, 88, 240};
+    look.paneLow = {104, 16, 62, 240};
+    look.paneStreak = {206, 70, 132, 255};
+    look.list = {40, 36, 160, 240};
+    look.listLow = {22, 20, 108, 240};
+    look.listStreak = {86, 82, 206, 255};
+    look.streak = {92, 88, 136, 255};
+    look.frame = {150, 146, 220, 255};
+    look.frameInner = {36, 32, 84, 255};
+    look.plate = {54, 30, 86, 255};
+    look.plateLow = {30, 16, 54, 255};
+    look.track = {10, 8, 30, 255};
+    look.trackOn = {14, 76, 44, 255};
+    look.ballOn = {72, 214, 96, 255};
+    look.ballOff = {150, 150, 168, 255};
+    look.screen = {150, 250, 244, 255};
+    look.screenLow = {0, 204, 208, 255};
+    look.screenInk = {0, 64, 76, 255};
+    look.chrome = {214, 214, 226, 255};
+    look.chromeLow = {120, 120, 140, 255};
+    look.told = {236, 226, 236, 255};
     return look;
 }
 
@@ -266,6 +302,7 @@ inline Look CrtLook(int width, int height) {
     look.u = u;
     look.dot = u;
     look.small = u;
+    look.title = u >= 2 ? u + 1 : u;
     look.rowHeight = 11 * u;
     look.headingHeight = 9 * u;
     look.barHeight = 14 * u;

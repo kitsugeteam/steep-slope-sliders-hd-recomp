@@ -6,6 +6,7 @@
 #include "hud.h"
 #include "online.h"
 #include "pictures.h"
+#include "update.h"
 #include "port.h"
 #include "../recomp-common/state_slots.h"
 
@@ -15,6 +16,7 @@
 #include "../machine/machine.h"
 #else
 #include "../sound/generator.h"
+#include "../runtime/command_keys.h"
 #include "../video/ymir_adapter.h"
 #endif
 #include "music.h"
@@ -22,6 +24,7 @@
 #include "../video/renderer.h"
 #include "../recomp-common/arcade_screen.h"
 #include "../recomp-common/borderless.h"
+#include "command_keys.h"
 #include "game.h"
 #include "lift.h"
 #include "state.h"
@@ -119,6 +122,15 @@ static void RegisterPortFeatures() {
     game.features.push_back({"widescreen", "Display", "Widescreen",
                              "16:9: fights show more at the sides. The launcher's switch changes with it. Needs high resolution.",
                              satrecomp::kFeatureFirstPage});
+    // (how finely the picture is drawn: video/gpu.h SetQuality, port/auto_quality.h)
+    game.features.push_back({"resolution", "Display", "Resolution",
+                             "How many lines the picture is drawn with. Automatic: the screen's own, and fewer by itself when the "
+                             "graphics card cannot keep up. Fewer lines: faster, and a little softer.",
+                             0, {"Automatic", "Screen's own", "1440p", "1080p", "900p", "720p", "540p"}});
+    game.features.push_back({"smooth_edges", "Display", "Smooth edges",
+                             "Slanted edges without steps. It is what costs the graphics card most: off, the game runs up to three "
+                             "times faster. With the resolution on Automatic, it goes off by itself when need be.",
+                             0, {"On", "Off"}});
     // (the Display page: how the picture is fitted to the window, video/gpu.h SetFit; the first choice of each
     // is how the port always drew it)
     game.features.push_back({"display_scaling", "Display", "Scaling",
@@ -162,12 +174,20 @@ static void RegisterPortFeatures() {
                                  "soundtrack.ini.",
                                  recomp::kFeatureSlider, {"100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "Off"}});
     }
+    if (update::Possible()) {
+        game.features.push_back({"look_for_updates", "Game", "Look for updates",
+                                 "As the game starts, asks the project's page on GitHub whether there is a newer version, and says so. "
+                                 "Nothing about you is sent, and nothing is installed unless you choose it.",
+                                 0, {"On", "Off"}});
+    }
+#ifdef __ANDROID__ // (elsewhere a finger works the menu itself, and nothing is drawn over the game: frontend_sdl.cpp)
     // (touch_controls: touch.h; the on-screen pad of a phone or a touch screen)
     game.features.push_back({"touch_controls", "Controls", "Touch controls",
                              "The on-screen buttons for a touch screen. Automatic: shown on a phone until a gamepad or a key "
                              "is used, and back when the screen is touched. On: always shown. Off: never; the screen's "
                              "touches are the mouse's, and a phone's Back key opens the menu.",
                              0, {"Automatic", "On", "Off"}});
+#endif
     // (online play, port/online.h: what a match shows over the picture, each player's own; and the set, the host's choice,
     // for a game that says who won a match. Set on the launcher)
     if (Netplay::kOffered) {
@@ -706,8 +726,22 @@ bool Port::Init() {
         // without it): for timing the renderer as a window has it, where nothing waits for the GPU each frame
         static const bool noRead = getenv("SATRECOMP_GPU_NO_READ") != nullptr;
         videoRenderer->SetGpuFrameCallback([this](const satrecomp::video::Frame &frame) {
-            gpu->Draw(frame);
-            if (opt.headless && !noRead) {
+            // (the frame is the renderer's own, kept for this call: its quads are told how to be filtered)
+            auto &own = const_cast<satrecomp::video::Frame &>(frame);
+            own.smooth = satrecomp::FeatureOn("smooth");
+            own.backdrops = satrecomp::FeatureOn("backdrops");
+            own.fogStart = own.fogEnd = 0;
+            if (satrecomp::TheGame().scene) {
+                satrecomp::TheGame().scene(own);
+            }
+            if (satrecomp::TheGame().arrange && own.spriteWidth > own.hardwareWidth && !own.blankSides) {
+                satrecomp::TheGame().arrange(own, (own.spriteWidth - own.hardwareWidth) * 0.5f);
+            }
+            if (own.smooth) {
+                filters.Choose(own);
+            }
+            gpu->Draw(satrecomp::FeatureOn("fluid") ? motion.Apply(frame) : frame);
+            if (opt.headless && !noRead && this->frame + 2 >= opt.shotFrom) {
                 // (no window: the picture is read back, for --shot-every and the state hash)
                 std::vector<uint32_t> pixels;
                 if (gpu->Read(pixels)) {
@@ -947,8 +981,15 @@ void Port::RunFrame() {
 #endif
     SetWideSplitsOn();
     FollowSoundtrack(soundtrack); // (switched in the menu: from this frame on)
+    if (videoRenderer) {
+        videoRenderer->SetSkipPicture(frame < drawnTo); // (drawn already, when it was run ahead)
+    }
     saturn->RunFrame();
     frame++;
+    if (videoRenderer) {
+        videoRenderer->SetSkipPicture(false);
+        drawnTo = std::max(drawnTo, frame);
+    }
     if (satrecomp::TheGame().frame) {
         satrecomp::TheGame().frame();
     }
@@ -959,14 +1000,15 @@ void Port::RunFrame() {
     if (trace) {
         static FILE *file = nullptr;
         static unsigned long long from = 0, every = 1;
+        static unsigned start = 0, size = satrecomp::Machine::kRamSize;
         if (!file) {
             const std::string spec = trace;
             const size_t colon = spec.find(':');
             file = fopen(spec.substr(0, colon).c_str(), "wb");
-            sscanf(spec.c_str() + colon + 1, "%llu:%llu", &from, &every);
+            sscanf(spec.c_str() + colon + 1, "%llu:%llu:%x:%x", &from, &every, &start, &size); // (:start:size, hexadecimal: only that part)
         }
         if (file && frame >= from && (frame - from) % every == 0) {
-            fwrite(saturn->ramHigh, 1, satrecomp::Machine::kRamSize, file);
+            fwrite(saturn->ramHigh + start, 1, size, file);
         }
     }
 #endif
@@ -979,7 +1021,7 @@ void Port::RunFrame() {
         satrecomp::ResetRunCounts();
     }
 
-    if (opt.shotEvery && frame % opt.shotEvery == 0) {
+    if (opt.shotEvery && frame >= opt.shotFrom && frame % opt.shotEvery == 0) {
         char path[1024];
         snprintf(path, sizeof(path), "%s%06llu.png", opt.shotPrefix.c_str(), static_cast<unsigned long long>(frame));
         SaveShot(path);
@@ -1022,6 +1064,16 @@ void Port::MenuAct(Menu::Action action) {
         } else {
             buttonSetupAsked = true; // (over the menu, which stays open: back to it after)
         }
+        return;
+    }
+    if (action == Menu::Action::Update) {
+        // (the frontend tells how it goes, and leaves the game once the installer is there)
+        if (update::Now() == update::State::Found) {
+            update::Load();
+        } else {
+            update::Look();
+        }
+        updateAsked = true;
         return;
     }
     if (action == Menu::Action::ResetOptions) {
@@ -1080,7 +1132,7 @@ void Port::ScreenMode(int &columns, double &rate, bool progressive) const {
 
 bool Port::MenuPicture(std::vector<uint32_t> &pixels, uint32_t &width, uint32_t &height) {
     if (gpu) {
-        if (!gpu->Read(pixels)) {
+        if (!gpu->ReadShown(pixels)) { // (the readout as it is now, not as last shown)
             return false;
         }
         width = gpu->OutputWidth();
@@ -1139,43 +1191,95 @@ namespace {
 } // namespace
 
 void Port::RunAhead() {
-    const int ahead = satrecomp::FeatureValue("run_ahead");
+    const satrecomp::Game &game = satrecomp::TheGame();
+    const int ahead = std::max(satrecomp::FeatureValue("run_ahead"), game.runAhead && !aheadTooDear ? game.runAhead() : 0);
     // (nor while going on a frame at a time or slowed: there the frame shown is the frame)
     if (ahead <= 0 || stepping || !menu.FullSpeed() || !videoRenderer ||
         (satrecomp::TheGame().noRunAhead && satrecomp::TheGame().noRunAhead())) {
         return;
     }
     // What the frames run ahead change: what a save state holds; the renderer whole (a state leaves out what
-    // goes from one frame to the next there, the frame being put together and the layers' pictures); the
-    // GPU's copies of the VDP1's framebuffers; and what the dispatcher keeps about where the CPUs are
-    static std::vector<uint8_t> kept;
-    kept.clear();
-    {
-        satrecomp::Archive ar(kept, true);
+    // goes from one frame to the next there, the frame being put together and the layers' pictures); what the
+    // game's sources noted of its polygons; and what the dispatcher keeps about where the CPUs are.
+    // On the GPU each frame is drawn once, the first time it is run (frames up to drawnTo were): what it draws goes
+    // on from the frame before, never back, which the pictures between the game's (video/motion.h) need too. A press
+    // that changes a frame already drawn is seen from the next one on
+    // Most frames, the player's buttons are as they were: the frame just run is then the first of those already run ahead,
+    // and the furthest of them only has to go on by one. Both are kept: place 0 the frame itself, place 1 the furthest
+    struct Place {
+        std::vector<uint8_t> state;
+        satrecomp::video::Renderer renderer;
+    };
+    static std::unique_ptr<Place> places[2];
+    const auto keep = [&](int place) {
+        if (!places[place]) {
+            places[place].reset(new Place{{}, *videoRenderer});
+        }
+        Place &to = *places[place];
+        to.state.clear();
+        satrecomp::Archive ar(to.state, true);
         StateOf(*this, ar);
-    }
-    satrecomp::video::Renderer renderer = *videoRenderer;
-    satrecomp::KeepDispatcher();
-    if (gpu) {
-        gpu->KeepSprites();
+        if (gpu) {
+            to.renderer.CopyWithoutImages(*videoRenderer);
+        } else {
+            to.renderer = *videoRenderer;
+        }
+        satrecomp::KeepDispatcher(place);
+        satrecomp::keys::KeepNotes(false, place);
+        if (game.keepNotes) {
+            game.keepNotes(false, place);
+        }
+    };
+    const auto putBack = [&](int place) {
+        Place &from = *places[place];
+        satrecomp::Archive ar(from.state, false);
+        StateOf(*this, ar);
+        if (gpu) {
+            videoRenderer->CopyWithoutImages(from.renderer);
+        } else {
+            *videoRenderer = from.renderer;
+        }
+        satrecomp::PutDispatcherBack(place);
+        satrecomp::keys::KeepNotes(true, place);
+        if (game.keepNotes) {
+            game.keepNotes(true, place);
+        }
+    };
+    static const bool always = getenv("SATRECOMP_AHEAD_ANEW") != nullptr; // (to compare: all of them run again each time)
+    const uint32_t pads = static_cast<uint32_t>(pad[0].load()) << 16 | pad[1].load();
+    const bool goesOn = !always && gpu && aheadFrame && frame == aheadFrame + 1 && pads == aheadPads && ahead == aheadBy &&
+                        satrecomp::FeatureSerial() == aheadFeatures && ++aheadRun < 300 && drawnTo == frame + static_cast<uint64_t>(ahead) - 1;
+    keep(0);
+    const uint64_t code = SATRECOMP_CODE_EPOCH;
+    if (goesOn) {
+        putBack(1);
+    } else {
+        aheadRun = 0;
     }
     satrecomp::SetRunningAhead(true); // (no sound comes out of them: Init, onSample)
-    for (int n = 0; n < ahead; n++) {
+    saturn->Sound().silent = true;
+    for (int n = goesOn ? ahead - 1 : 0; n < ahead; n++) {
         SetWideSplitsOn();
+        videoRenderer->SetSkipPicture(frame + n < drawnTo);
         saturn->RunFrame();
         if (satrecomp::TheGame().frame) {
             satrecomp::TheGame().frame();
         }
     }
+    drawnTo = std::max(drawnTo, frame + ahead);
     UpdateHud(); // (the readout of the frame shown)
-    {
-        satrecomp::Archive ar(kept, false);
-        StateOf(*this, ar);
+    if (gpu && !always) {
+        keep(1);
+        aheadFrame = frame;
+        aheadPads = pads;
+        aheadBy = ahead;
+        aheadFeatures = satrecomp::FeatureSerial();
     }
-    *videoRenderer = std::move(renderer);
-    satrecomp::PutDispatcherBack();
-    if (gpu) {
-        gpu->PutSpritesBack();
+    const bool sameCode = SATRECOMP_CODE_EPOCH == code;
+    putBack(0);
+    saturn->Sound().silent = false;
+    if (sameCode) {
+        SATRECOMP_CODE_EPOCH = code; // (no code was written over: what is put back is what the translations were compared with)
     }
     satrecomp::SetRunningAhead(false);
 }
@@ -1213,14 +1317,22 @@ bool Port::ResetGame(std::string &error) {
         error = "The game cannot be reset yet.";
         return false;
     }
-    return LoadStateData(powerOn, error);
+    if (!LoadStateData(powerOn, error)) {
+        return false;
+    }
+    satrecomp::PlayMoved();
+    return true;
 }
 bool Port::GoToResetPoint(std::string &error) {
     if (resetPoint.empty()) {
         error = "No reset point has been set.";
         return false;
     }
-    return LoadStateData(resetPoint, error);
+    if (!LoadStateData(resetPoint, error)) {
+        return false;
+    }
+    satrecomp::PlayMoved();
+    return true;
 }
 
 bool Port::SaveState(const std::string &path, std::string &error) {
@@ -1251,7 +1363,11 @@ bool Port::LoadState(const std::string &path, std::string &error) {
         error = "There is no state in this slot.";
         return false;
     }
-    return LoadStateData(data, error);
+    if (!LoadStateData(data, error)) {
+        return false;
+    }
+    satrecomp::PlayMoved();
+    return true;
 }
 
 bool Port::LoadStateData(const std::vector<uint8_t> &stored, std::string &error) {
@@ -1280,6 +1396,8 @@ bool Port::LoadStateData(const std::vector<uint8_t> &stored, std::string &error)
         error = "This state is from another version of the game program.";
         return false;
     }
+    drawnTo = 0; // (what was run ahead is not what comes now)
+    aheadFrame = 0;
     satrecomp::StateLoaded();
     return true;
 }
@@ -1404,6 +1522,10 @@ void Port::UpdateHud() {
     if (!gpu) {
         return;
     }
+    while (const satrecomp::Achievement *earned = satrecomp::NextEarned()) {
+        AddAchievementToast(earned->title, earned->description);
+    }
+    StepHudToasts();
     static uint64_t serial = ~0ull;
     static uint32_t outputWidth = 0, outputHeight = 0;
     if (serial == HudShownSerial() && outputWidth == gpu->OutputWidth() && outputHeight == gpu->OutputHeight()) {
@@ -1416,8 +1538,8 @@ void Port::UpdateHud() {
         gpu->ClearHudLayer();
         return;
     }
-    // (at most 720 lines: it is sent to the GPU whenever it changes, and is stretched over the picture)
-    const uint32_t height = std::min<uint32_t>(outputHeight, 720), width = std::max<uint32_t>(outputWidth * height / outputHeight, 1);
+    // (at most 720 lines, 1080 while the menu's word shows, a second at most: it is sent to the GPU whenever it changes, and is stretched over the picture)
+    const uint32_t height = std::min<uint32_t>(outputHeight, HudHoldShown() || HudToastShown() || (satrecomp::TheGame().overlayShown && satrecomp::TheGame().overlayShown()) ? 1080 : 720), width = std::max<uint32_t>(outputWidth * height / outputHeight, 1);
     static std::vector<uint32_t> layer;
     layer.assign(static_cast<size_t>(width) * height, 0);
     DrawHud(layer.data(), static_cast<int>(width), static_cast<int>(height));
@@ -1448,6 +1570,15 @@ void Port::SaveShot(const std::string &path) {
     std::vector<uint32_t> shown;
     uint32_t width = 0, height = 0;
     if (ShownPicture(shown, width, height)) {
+#ifdef _WIN32
+        // (SATRECOMP_FILM=command: the pictures go raw, one after the other, to that program, which films them)
+        static FILE *film = getenv("SATRECOMP_FILM") ? _popen(getenv("SATRECOMP_FILM"), "wb") : nullptr;
+        if (film) {
+            fwrite(shown.data(), 4, static_cast<size_t>(width) * height, film);
+            fflush(film);
+            return;
+        }
+#endif
         WritePng(path.c_str(), shown.data(), width, height);
     }
 }
@@ -1601,6 +1732,11 @@ void Port::Shutdown() {
 #endif
     if (gpu) {
         gpu->Shutdown();
+        if (motion.GetStats().pictures) {
+            const auto &m = motion.GetStats();
+            fprintf(stderr, "motion: %llu pictures, %llu by key, %llu alike, %llu with neighbours, %llu still, %llu cuts, %llu kept\n", (unsigned long long)m.pictures,
+                    (unsigned long long)m.keyed, (unsigned long long)m.alike, (unsigned long long)m.followed, (unsigned long long)m.still, (unsigned long long)m.cuts, (unsigned long long)m.kept);
+        }
         delete gpu;
         gpu = nullptr;
     }
@@ -1685,6 +1821,7 @@ static void Usage(const char *argv0) {
             "  --widescreen           gpu: a 16:9 picture: fights show more at the sides (--aspect W:H: another shape)\n"
             "  --output WxH           gpu, headless: the size of the picture (default 704x448)\n"
             "  --headless --frames N  run without a window for N frames\n"
+            "  --shot-from N          no picture before frame N (with --shot-every)\n"
             "  --shot-every N:PREFIX  write PREFIX<frame>.png every N frames\n"
             "  --hash-log PATH        write a state hash per frame\n"
             "  --movie PATH           replay an input movie\n"
@@ -1757,7 +1894,7 @@ namespace {
             p.NetStep(players, true, true);
             // (--shot-every N: the picture of every frame after one that is a multiple of N, the first shown after a
             // rollback when N is EVERY; the same frames without rollbacks must give the same pictures)
-            if (p.opt.shotEvery && p.frame % p.opt.shotEvery == 1) {
+            if (p.opt.shotEvery && p.frame > p.opt.shotFrom && p.frame % p.opt.shotEvery == 1) {
                 char path[1024];
                 snprintf(path, sizeof(path), "%s%06llu.png", p.opt.shotPrefix.c_str(), static_cast<unsigned long long>(p.frame));
                 p.SaveShot(path);
@@ -1912,6 +2049,8 @@ int main(int argc, char **argv) {
             o.headless = true;
         } else if (a == "--frames") {
             o.frames = strtoull(next().c_str(), nullptr, 10);
+        } else if (a == "--shot-from") {
+            o.shotFrom = static_cast<uint32_t>(atoi(next().c_str()));
         } else if (a == "--shot-every") {
             std::string v = next();
             auto colon = v.find(':');

@@ -104,7 +104,19 @@ struct ColorOffset {
     bool nonZero = false;
 };
 
+// Colour calculation: the layer shown mixed with the one behind it, or the two added up
+struct ColorCalc {
+    bool add = false, ratioOfSecond = false; // add the colours; the ratio is that of the layer behind
+    bool unusual = false;                    // something asked for that is not done (extended calculation)
+    std::array<bool, 7> enable{};            // sprites, RBG0, NBG0..3, back
+    std::array<uint8, 7> ratio{};            // 0..31: how much of the layer behind (sprites have their own eight)
+    std::array<uint8, 8> spriteRatio{};
+    uint8 spriteCondition = 0, spritePriority = 0; // which sprite pixels: priority <=, ==, >= this; 3: by the colour's bit 15
+    bool any = false;
+};
+
 struct Vdp2Regs {
+    ColorCalc colorCalc;
     struct {
         bool DISP = false, BDCLMD = false;
         InterlaceMode LSMDn = InterlaceMode::None;

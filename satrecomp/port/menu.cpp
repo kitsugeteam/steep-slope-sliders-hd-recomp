@@ -7,6 +7,7 @@
 #include "game.h"
 #include "pictures.h"
 #include "port.h"
+#include "update.h"
 
 #include "../recomp-common/menu_sdl.h"
 #ifdef SATRECOMP_ICON
@@ -47,9 +48,9 @@ namespace {
     int MenuRank(const std::string &name) {
         static const char *const kOrder[] = {
             "run_ahead", "rewind", "music_carries_on", "quick_rounds",                                         // Game
-            "display_shader", "display_shape", "display_scaling", "widescreen", "free_camera", "frame_time_graph",              // Display
+            "resolution", "smooth_edges", "display_shader", "display_shape", "display_scaling", "widescreen", "free_camera", "frame_time_graph",              // Display
             "custom_soundtrack", "custom_soundtrack_volume", "mono_sound",                                                  // Sound
-            "touch_controls",
+            "touch_controls", "look_for_updates",
         };
         for (size_t i = 0; i < std::size(kOrder); i++) {
             if (name == kOrder[i]) {
@@ -106,7 +107,7 @@ void Menu::OpenMatch() {
     config.closeName = recomp::sdl::kCloseName;
     config.tabsName = recomp::sdl::kTabsName;
     config.backName = recomp::sdl::kBackName;
-#ifdef SATRECOMP_ICON
+#ifdef SATRECOMP_MENU_ICON
     static const recomp::MenuIcon icon = recomp::sdl::MenuIconOf(kIconPng, kIconPngSize);
     config.icon = icon;
 #endif
@@ -211,7 +212,7 @@ void Menu::Configure(bool withStates) {
     config.closeName = recomp::sdl::kCloseName;
     config.tabsName = recomp::sdl::kTabsName;
     config.backName = recomp::sdl::kBackName;
-#ifdef SATRECOMP_ICON
+#ifdef SATRECOMP_MENU_ICON
     // (the icon at the command row's left)
     static const recomp::MenuIcon icon = recomp::sdl::MenuIconOf(kIconPng, kIconPngSize);
     config.icon = icon;
@@ -237,6 +238,16 @@ void Menu::Configure(bool withStates) {
                                "each one as it lights up, so the buttons are set by where they are, whatever they are called "
                                "or labelled. Then try them; Start keeps them. Kept as the launcher's Controllers page keeps them."});
     m_commands.push_back(Action::ButtonSetup);
+    if (update::Possible()) {
+        const update::State now = update::Now();
+        const bool found = now == update::State::Found || now == update::State::Loading || now == update::State::Ready;
+        config.commands.push_back({"Game", found ? "Update the game" : "Check for updates",
+                                   found ? "Downloads the new version, then closes the game and installs it. Your disc is not needed again, and your saves "
+                                           "and settings are kept."
+                                         : "Asks the project's page on GitHub whether there is a newer version.",
+                                   found ? update::Version() : ""});
+        m_commands.push_back(Action::Update);
+    }
     if (touchEditable) {
         // The touch pad's layout editor, on the Controls page beside the Touch controls setting
         config.commands.push_back({"Controls", "Edit touch layout",
@@ -255,6 +266,21 @@ void Menu::Configure(bool withStates) {
                                "output on, on Windows."});
     m_commands.push_back(Action::CrtPicture);
 #endif
+    if (!satrecomp::TheGame().achievements.empty()) {
+        // The Achievements page under Game (runtime/achievements.cpp): a row for each, starred once earned
+        const std::vector<satrecomp::AchievementLine> list = satrecomp::AchievementList();
+        const auto earned = std::count_if(list.begin(), list.end(), [](const satrecomp::AchievementLine &line) { return line.earned; });
+        recomp::MenuPage page{"Achievements", layout::kGame, std::to_string(earned) + " of " + std::to_string(list.size()) + " earned.", false};
+        page.value = std::to_string(earned) + " / " + std::to_string(list.size());
+        config.pages.push_back(page);
+        for (const satrecomp::AchievementLine &line : list) {
+            const std::string progress = line.one->goal > 0 ? std::to_string(line.now) + " / " + std::to_string(line.one->goal) : "";
+            config.commands.push_back({"Achievements", line.one->title,
+                                       line.one->description + (line.earned ? " Earned " + line.when + "." : progress.empty() ? "" : " So far: " + progress + "."),
+                                       line.earned ? "Earned" : progress, line.earned ? recomp::MenuCommand::Gold : recomp::MenuCommand::Grey});
+            m_commands.push_back(Action::None);
+        }
+    }
     if (satrecomp::TheGame().exportPictures) {
         // A Pictures page under Game (after Cheats and Sound), with its two commands (Press: the first exports, the
         // second shows the folder)

@@ -266,6 +266,26 @@ void Vdp2Regs::Decode(const uint16 *raw) {
         offset.nonZero = offset.r != 0 || offset.g != 0 || offset.b != 0;
     }
 
+    colorCalc.add = Bit(raw[CCCTL], 8);
+    colorCalc.ratioOfSecond = Bit(raw[CCCTL], 9);
+    colorCalc.unusual = Bit(raw[CCCTL], 10) || raw[0xEE / 2] != 0;
+    colorCalc.spritePriority = static_cast<uint8>(Bits(raw[SPCTL], 8, 10));
+    colorCalc.spriteCondition = static_cast<uint8>(Bits(raw[SPCTL], 12, 13));
+    colorCalc.any = false;
+    for (uint32 n = 0; n < 7; n++) {
+        const uint32 layer = n == 5 ? 6 : n == 6 ? 0 : kLayerOfBit[n];
+        colorCalc.enable[layer] = n != 5 && Bit(raw[CCCTL], n); // (bit 5: the line colour screen)
+        colorCalc.any = colorCalc.any || colorCalc.enable[layer];
+    }
+    for (uint32 n = 0; n < 8; n++) {
+        colorCalc.spriteRatio[n] = static_cast<uint8>((raw[0x100 / 2 + n / 2] >> ((n & 1) * 8)) & 31);
+    }
+    for (uint32 n = 0; n < 4; n++) {
+        colorCalc.ratio[n + 2] = static_cast<uint8>((raw[0x108 / 2 + n / 2] >> ((n & 1) * 8)) & 31);
+    }
+    colorCalc.ratio[1] = static_cast<uint8>(raw[0x10C / 2] & 31);
+    colorCalc.ratio[6] = static_cast<uint8>((raw[0x10E / 2] >> 8) & 31);
+
     // Which layers show at all: screens with many colours use up the VRAM access time of others
     if (bgEnabled[4] && bgEnabled[5]) {
         layerEnabled = {true, true, true, false, false, false};

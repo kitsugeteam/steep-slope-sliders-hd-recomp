@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Tommy McLeroy. Part of satrecomp: https://github.com/tmcleroy/satrecomp
 #include "machine.h"
+#include "../runtime/command_keys.h"
 
 #include <algorithm>
 #include <bit>
@@ -191,7 +192,12 @@ uint8 Machine::BusRead8(uint32 a) {
     case 0x02: return m_ramLow[a & 0xFFFFF];
     case 0x5A: return m_soundRam[a & 0x7FFFF];
     case 0x5B: return static_cast<uint8>(m_sound->Read(a & 0xFFF, false));
-    case 0x5C: return a < 0x05C80000 ? m_vram1[a & 0x7FFFF] : m_fb[m_video->DisplayFramebuffer() ^ 1][a & 0x3FFFF];
+    case 0x5C:
+        if (a < 0x05C80000) {
+            return m_vram1[a & 0x7FFFF];
+        }
+        m_video->NoteFramebufferRead();
+        return m_fb[m_video->DisplayFramebuffer() ^ 1][a & 0x3FFFF];
     case 0x5E: return m_vram2[a & 0x7FFFF];
     case 0x5F:
         if (a < 0x05F80000) {
@@ -217,7 +223,12 @@ uint16 Machine::BusRead16(uint32 a) {
     case 0x58: return CdRead(a & 0xFFFFF);
     case 0x5A: return Get16(&m_soundRam[a & 0x7FFFE]);
     case 0x5B: return m_sound->Read(a & 0xFFE, true);
-    case 0x5C: return a < 0x05C80000 ? Get16(&m_vram1[a & 0x7FFFE]) : Get16(&m_fb[m_video->DisplayFramebuffer() ^ 1][a & 0x3FFFE]);
+    case 0x5C:
+        if (a < 0x05C80000) {
+            return Get16(&m_vram1[a & 0x7FFFE]);
+        }
+        m_video->NoteFramebufferRead();
+        return Get16(&m_fb[m_video->DisplayFramebuffer() ^ 1][a & 0x3FFFE]);
     case 0x5D: return Vdp1ReadRegister(a & 0x1E);
     case 0x5E: return Get16(&m_vram2[a & 0x7FFFE]);
     case 0x5F:
@@ -495,12 +506,15 @@ void Machine::ScuRunDma(unsigned level) {
         // (debugging aid, SATRECOMP_DMA_TRACE=1: the first transfers of each kind)
         static const bool trace = getenv("SATRECOMP_DMA_TRACE") != nullptr;
         static unsigned traced = 0;
-        if (trace && traced < 400 && (m_now / m_clock) >= 60) {
+        if (trace && traced < 200000 && (m_now / m_clock) >= 60) {
             traced++;
             fprintf(stderr, "dma%u %s %08X -> %08X, %X bytes (+%u/+%u) trigger %u\n", level, dma.indirect ? "indirect" : "direct", source,
                     target, count, dma.sourceAdd, dma.targetAdd, dma.trigger);
         }
         const bool toChips = target >= 0x05A00000 && target < 0x05FE0000;
+        if (target >= 0x05C00000 && target < 0x05C80000) {
+            keys::Copied(source, target - 0x05C00000, count);
+        }
         const uint32 sourceAdd = dma.indirect ? 4 : dma.sourceAdd;
         uint32 buffer = 0, held = 0; // bytes read from the source and not yet written
         auto next = [&]() -> uint8 {

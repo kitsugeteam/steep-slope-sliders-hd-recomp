@@ -201,6 +201,7 @@ public:
     // is the CD audio input
     bool (*cdAudioSource)(sint16 &left, sint16 &right) = nullptr;
     bool linearInterpolation = true;
+    bool silent = false; // frames run ahead and taken back: the voices go on (the game may ask how far), nothing is heard
     bool emit = true; // (false: samples are made but onSample is not called)
 
     // --- state (public for the generation code's helpers and for comparison with a reference) ---

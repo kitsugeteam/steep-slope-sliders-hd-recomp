@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace satrecomp {
 
@@ -125,6 +126,12 @@ void TrainingAids(std::initializer_list<const char *> names) {
     }
 }
 
+namespace {
+    uint64_t g_featureSerial = 0;
+}
+uint64_t FeatureSerial() {
+    return g_featureSerial;
+}
 bool RunningAhead() {
     return g_runningAhead;
 }
@@ -158,6 +165,7 @@ void SetFeature(const char *name, bool on) {
 }
 
 void SetFeatureValue(const char *name, int value) {
+    g_featureSerial++;
     g_on[name] = value;
     // (one of a category's exclusive features at a time, as in the launcher)
     for (const Feature &changed : TheGame().features) {
@@ -187,10 +195,12 @@ void SetFeatureValue(const char *name, int value) {
 }
 
 void SetFeatureForNow(const char *name, int value) {
+    g_featureSerial++;
     g_on[name] = value;
 }
 
 void ResetFeatures() {
+    g_featureSerial++;
     // (every feature as the launcher's default preset, Enhanced, has it)
     const std::vector<recomp::FeatureInfo> features = FeatureList();
     recomp::Ini settings(g_settingsPath);
@@ -252,6 +262,25 @@ namespace {
 LookInput &Look() {
     static LookInput look;
     return look;
+}
+
+namespace {
+    std::string (*g_buttonNamer)(const std::string &button) = nullptr;
+    int g_menuSound = -1;
+} // namespace
+void SetButtonNamer(std::string (*namer)(const std::string &button)) {
+    g_buttonNamer = namer;
+}
+std::string ButtonName(const std::string &button) {
+    return g_buttonNamer ? g_buttonNamer(button) : button;
+}
+void AskMenuSound(int cue) {
+    if (!RunningAhead()) {
+        g_menuSound = cue;
+    }
+}
+int TakeMenuSound() {
+    return std::exchange(g_menuSound, -1);
 }
 
 float PictureAspect() {

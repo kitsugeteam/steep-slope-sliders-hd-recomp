@@ -160,7 +160,7 @@ No. You need your own copy of the **Japanese Saturn disc**, and the installer bu
 The picture's resolution lowers itself when the graphics chip cannot keep up. You can also choose it yourself in the settings, under *Display*.
 
 **Where is the source code?**<br>
-In the `-source.zip` file of each [release](https://github.com/kitsugeteam/steep-slope-sliders-hd-recomp/releases), under the GPL-3.0 licence.
+In this repository, under the GPL-3.0 licence. [BUILD.md](BUILD.md) explains how to build it.
 
 **How do I hear about updates?**<br>
 The game tells you when a new version is out, and updates itself from its settings menu (*Game*, then *Update the game*). Your saves and settings are kept. You can also follow us on [Twitter / X](https://x.com/KitsugeTeam) or [YouTube](https://www.youtube.com/@KitsugeTeam).
@@ -225,7 +225,7 @@ Dans le jeu, maintenez **Select** une seconde, ou appuyez sur **F1**, pour ouvri
 
 **Comment le mettre à jour ?** Le jeu annonce les nouvelles versions et se met à jour depuis ses réglages (*Game*, puis *Update the game*), en gardant sauvegardes et réglages.
 
-**Où est le code source ?** Dans le fichier `-source.zip` de chaque [version](https://github.com/kitsugeteam/steep-slope-sliders-hd-recomp/releases), sous licence GPL-3.0.
+**Où est le code source ?** Dans ce dépôt, sous licence GPL-3.0. [BUILD.md](BUILD.md) (en anglais) explique comment le construire.
 
 ### Crédits et mentions
 

@@ -25,6 +25,18 @@ void HudPanelChanged();
 // The Frame time graph (the feature "frame_time_graph"; recomp-common/frame_time.h), in the top right corner while
 // `graph` is given; told again when it has a new bar. nullptr: none
 void SetHudFrameTime(const recomp::FrameTimeGraph *graph);
+// The menu's button held (menu_hold.h): the word Settings at the top left, and under it, as wide as it, a bar `filled`
+// from the left, both `strength` strong (0 to 1; 0: none)
+void SetHudHold(float filled, float strength);
+bool HudHoldShown();
+// An achievement earned (runtime/game.h), told for a few seconds at the top right with a star, one after the other.
+// StepHudToasts: at each frame, for their time and fading. TakeAchievementSound: one has just begun to show.
+void AddAchievementToast(const std::string &title, const std::string &text);
+// The same for a newer version of the game (port/update.h)
+void AddUpdateToast(const std::string &title, const std::string &text);
+void StepHudToasts();
+bool TakeAchievementSound();
+bool HudToastShown();
 // (goes up when what is shown changes: the game's part or the note)
 uint64_t HudShownSerial();
 // Is there anything to show?

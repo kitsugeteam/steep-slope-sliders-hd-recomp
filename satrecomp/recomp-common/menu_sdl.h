@@ -29,7 +29,7 @@ namespace recomp::sdl {
 
 // The hint line's names for the buttons (MenuConfig::confirmName and closeName)
 constexpr const char *kConfirmName = "Enter or A";
-constexpr const char *kCloseName = "Esc";
+constexpr const char *kCloseName = "Esc or hold Select";
 // ... and the tabbed menu's for changing tab and for Back (MenuConfig::tabsName, backName)
 constexpr const char *kTabsName = "Q/E or LB/RB";
 constexpr const char *kBackName = "Backspace or B";

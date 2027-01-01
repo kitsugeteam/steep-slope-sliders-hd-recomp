@@ -1669,6 +1669,11 @@ void Guest::Return(uint64_t cycles) {
     Access::SetPC(m_cpu, Access::PR(m_cpu));
     Access::AddCycles(m_cpu, cycles);
 }
+void Guest::Leave(uint32_t routine, uint32_t back) {
+    Access::SetPR(m_cpu, back);
+    Access::SetPC(m_cpu, routine);
+    Access::AddCycles(m_cpu, 10);
+}
 
 uint64_t LiftHash(const uint8_t *data, size_t size) {
     uint64_t h = 0xCBF29CE484222325ull;
@@ -1786,35 +1791,37 @@ namespace {
         bool syncPaused[2] = {false, false};
         Runtime::Linking linking[2];
         uint64_t activity = 0;
-    } g_keptDispatcher;
+    } g_keptDispatchers[2];
 } // namespace
 
-void KeepDispatcher() {
+void KeepDispatcher(int place) {
+    auto &kept = g_keptDispatchers[place];
     if (!g_rt) {
         return;
     }
     for (int cpu = 0; cpu < 2; cpu++) {
-        g_keptDispatcher.linking[cpu] = g_rt->linking[cpu];
-        g_keptDispatcher.waiting[cpu] = g_rt->waiting[cpu];
-        g_keptDispatcher.cachedLoop[cpu] = g_rt->cachedLoop[cpu];
-        g_keptDispatcher.syncPaused[cpu] = g_rt->syncPaused[cpu];
+        kept.linking[cpu] = g_rt->linking[cpu];
+        kept.waiting[cpu] = g_rt->waiting[cpu];
+        kept.cachedLoop[cpu] = g_rt->cachedLoop[cpu];
+        kept.syncPaused[cpu] = g_rt->syncPaused[cpu];
     }
-    g_keptDispatcher.activity = SATRECOMP_ACTIVITY;
+    kept.activity = SATRECOMP_ACTIVITY;
 }
 
-void PutDispatcherBack() {
+void PutDispatcherBack(int place) {
+    const auto &kept = g_keptDispatchers[place];
     if (!g_rt) {
         return;
     }
     for (int cpu = 0; cpu < 2; cpu++) {
-        g_rt->linking[cpu] = g_keptDispatcher.linking[cpu];
-        g_rt->waiting[cpu] = g_keptDispatcher.waiting[cpu];
-        g_rt->cachedLoop[cpu] = g_keptDispatcher.cachedLoop[cpu];
-        g_rt->syncPaused[cpu] = g_keptDispatcher.syncPaused[cpu];
+        g_rt->linking[cpu] = kept.linking[cpu];
+        g_rt->waiting[cpu] = kept.waiting[cpu];
+        g_rt->cachedLoop[cpu] = kept.cachedLoop[cpu];
+        g_rt->syncPaused[cpu] = kept.syncPaused[cpu];
     }
     // (the activity count as it was, so that loops known to be waiting are as they were; the code is compared
     // again, as memory was put back without writes being seen)
-    SATRECOMP_ACTIVITY = g_keptDispatcher.activity;
+    SATRECOMP_ACTIVITY = kept.activity;
 }
 
 void ResetRunCounts() {

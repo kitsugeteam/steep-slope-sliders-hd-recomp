@@ -108,12 +108,35 @@ public:
     void SetSkipPicture(bool on) {
         m_skipPicture = on && m_gpu;
     }
+    // Copies all but the images made anew for every frame shown (frames run ahead: Port::RunAhead)
+    void CopyWithoutImages(Renderer &from) {
+        const auto swap = [](Renderer &a, Images &images) {
+            for (int i = 0; i < 5; i++) {
+                a.m_layerImage[i].swap(images.layer[i]);
+            }
+            a.m_spriteWindowImage.swap(images.window);
+            a.m_vram2Image.swap(images.vram2);
+            a.m_framebuffer.swap(images.framebuffer);
+            a.m_shadowFB[0].swap(images.shadow[0]);
+            a.m_shadowFB[1].swap(images.shadow[1]);
+        };
+        Images mine, theirs;
+        swap(*this, mine);
+        swap(from, theirs);
+        *this = from;
+        swap(*this, mine);
+        swap(from, theirs);
+    }
     void SetGpuFloor(bool on) {
         m_gpuFloor = on;
     }
     void SetGpuCheck(bool on) {
         m_gpuCheck = on;
     }
+    struct Images {
+        std::vector<uint32_t> layer[5], framebuffer;
+        std::vector<uint8_t> window, vram2, shadow[2];
+    };
     void CompareSprites(const uint16_t *words, uint32_t width, uint32_t height);
     // What the comparison found, on stderr
     void Report() const;
@@ -162,11 +185,19 @@ public:
     const Vdp2Regs &Regs2() const {
         return m_regs2;
     }
+    // The game read the VDP1's framebuffer (Burning Rangers draws its flames there and copies them to a scroll
+    // screen): from now on it is drawn in software too when a GPU draws the picture
+    void NoteFramebufferRead() {
+        m_framebufferRead = true;
+        m_readSince = true;
+    }
     uint32 DisplayFramebuffer() const {
         return m_displayFB;
     }
 
 private:
+    bool m_worldShown = false; // the last drawing had many of the game's 3D polygons (keys)
+    bool m_readSince = false, m_readBefore = false; // the framebuffer was read since the last event; before this drawing
     Memory m_mem;
     uint16 m_raw2[0x100] = {}; // the VDP2's registers as written
     Vdp1Regs m_regs1;
@@ -228,12 +259,13 @@ private:
 
     // --- for a GPU backend (vdp1.cpp) ---
     bool m_gpu = false, m_gpuCheck = false;
+    bool m_framebufferRead = false;
     uint64_t m_gpuPixels = 0, m_gpuSame = 0, m_gpuOnlyHere = 0, m_gpuOnlyReference = 0, m_gpuClose = 0, m_gpuOther = 0;
     std::function<void(const Frame &)> m_onGpuFrame;
     Frame m_frame;
     uint32 m_drawFirstQuad = 0;
     uint64_t m_gpuNotDone = 0; // commands in a drawing mode not done on the GPU
-    std::vector<uint32> m_layerImage[5], m_backImage, m_colorImage;
+    std::vector<uint32> m_layerImage[5], m_backImage, m_lineImage, m_colorImage;
     std::vector<uint8> m_spriteWindowImage;
     void Vdp1Command(const Command &cmd);
     void Vdp1AddQuad(const Command &cmd, const int corners[4][2], uint16 flags, const uint16 *gouraud);
@@ -313,6 +345,13 @@ private:
     void DoubleInterlaceQuad(Quad &quad) const;
     uint32 m_width = 320, m_height = 224;
     uint32 m_backColor = 0;
+    // The line colour screen (one colour for the picture or one per line): for the layers it goes with, colour
+    // calculation mixes with it rather than with the layer behind. A game's mist
+    uint32 m_lineColor = 0;
+    uint32 LineColorLayers() const { // a bit a layer: sprites, RBG0, NBG0..3
+        const uint32 on = m_raw2[0xE8 / 2];
+        return (on >> 5 & 1) | (on >> 4 & 1) << 1 | (on & 15) << 2;
+    }
     uint64_t m_layerPixelsDifferent[6] = {}, m_layerLinesLeftToReference[6] = {}, m_layerLines[6] = {};
     uint64_t m_approximateLines[7] = {}; // sprites, RBG0, NBG0..3, composition: lines that asked for something not done here
 
@@ -346,6 +385,7 @@ private:
         std::vector<uint8> priority;       // 0: no pixel
         std::vector<uint8> special;        // SpriteSpecial
         std::vector<uint8> shadowOrWindow; // the sprite data's shadow / window bit
+        std::vector<uint8> ratio;          // the number of its colour calculation ratio
     } m_sprite;
     uint64_t m_spritePixelsDifferent = 0, m_spriteLinesLeftToReference = 0;
     unsigned m_debugLeft = 12;

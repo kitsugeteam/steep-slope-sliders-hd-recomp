@@ -10,9 +10,11 @@
 // Not done: the drawing modes that read what is already in the framebuffer (shadow, half transparency, MSB
 // on), end codes cutting a line short, and the exact choice of texture columns when shrinking.
 #include "renderer.h"
+#include "../runtime/command_keys.h"
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace satrecomp::video {
 
@@ -53,6 +55,26 @@ void Renderer::Vdp1AddQuad(const Command &cmd, const int corners[4][2], uint16 f
         const float sy = std::fabs(dy) < 0.01f ? kSideY[i] : (dy < 0 ? -1.0f : 1.0f);
         quad.corner[i][0] = corners[i][0] + 0.5f + 0.5f * sx;
         quad.corner[i][1] = corners[i][1] + 0.5f + 0.5f * sy;
+    }
+    for (int i = 0; i < 4; i++) {
+        quad.raw[i][0] = static_cast<float>(corners[i][0]);
+        quad.raw[i][1] = static_cast<float>(corners[i][1]);
+    }
+    static const keys::Command kNone;
+    const keys::Command &there = keys::g_drawn[(cmd.address & 0x7FFFF) / 32];
+    const keys::Command &noted = there.look && there.look != (static_cast<uint32>(cmd.words[4]) << 16 | cmd.words[5]) ? kNone : there;
+    quad.key = noted.key;
+    quad.solid = noted.solid;
+    quad.body = noted.body;
+    quad.part = noted.part;
+    std::copy(noted.pose, noted.pose + 12, quad.pose);
+    quad.depth = noted.depth;
+    std::copy(noted.focal, noted.focal + 2, quad.focal);
+    if (noted.solid) {
+        std::copy(&noted.view[0][0], &noted.view[0][0] + 12, &quad.view[0][0]);
+        std::copy(noted.place, noted.place + 3, quad.place);
+        quad.center[0] = static_cast<float>(ctx.localCoordX);
+        quad.center[1] = static_cast<float>(ctx.localCoordY);
     }
     Vdp1FinishQuad(quad, cmd, flags, gouraud);
     int lines = 0;
@@ -166,7 +188,7 @@ void Renderer::Vdp1FinishQuad(Quad &quad, const Command &cmd, uint16 flags, cons
     for (int i = 0; i < 4; i++) {
         quad.gouraud[i] = gouraud ? gouraud[i] : 0;
     }
-    if ((mode & 3) == 1 || (mode & 3) == 3 || (mode & 0x8000)) {
+    if (mode & 0x8000) {
         m_gpuNotDone++; // (drawn as if it replaced what is there)
     }
 }
@@ -318,21 +340,37 @@ void Renderer::Vdp1Erase() {
 }
 
 void Renderer::Vdp1Swap() {
-    m_frame.events.push_back({Vdp1Event::Kind::Swap});
+    Vdp1Event &event = m_frame.events.emplace_back();
+    event.kind = Vdp1Event::Kind::Swap;
+    event.readBack = std::exchange(m_readSince, false);
 }
 
 void Renderer::Vdp1BeginDraw() {
+    m_readBefore = std::exchange(m_readSince, false);
     m_drawFirstQuad = static_cast<uint32>(m_frame.quads.size());
 }
 
 // The command table has been gone through: the frame's quads, with video memory as it is now (the characters,
 // colour tables)
 void Renderer::Vdp1EndDraw() {
+    if (m_skipPicture) {
+        // (a picture not shown: only what the next frames go by)
+        const auto keyed = std::count_if(m_frame.quads.begin() + m_drawFirstQuad, m_frame.quads.end(), [](const Quad &q) { return q.key != 0; });
+        m_worldShown = keyed >= 30;
+        return;
+    }
     Vdp1Event &event = m_frame.events.emplace_back();
     event.kind = Vdp1Event::Kind::Draw;
+    event.readBack = m_readBefore;
+    std::copy(keys::g_drawnCamera, keys::g_drawnCamera + 12, event.camera);
     event.firstQuad = m_drawFirstQuad;
     event.quadCount = static_cast<uint32>(m_frame.quads.size()) - m_drawFirstQuad;
     event.vram = static_cast<uint32>(m_frame.vram.size());
+    uint32 keyed = 0;
+    for (uint32 i = event.firstQuad; i < event.firstQuad + event.quadCount; i++) {
+        keyed += m_frame.quads[i].key != 0;
+    }
+    m_worldShown = keyed >= 30;
     m_frame.vram.emplace_back(m_mem.vram1, m_mem.vram1 + 0x80000);
 }
 

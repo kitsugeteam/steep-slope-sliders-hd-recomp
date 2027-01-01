@@ -52,6 +52,8 @@ public:
     void Call(uint32_t address);
     // Leaves the routine as rts does; `cycles` is the time it is said to have taken
     void Return(uint64_t cycles = 100);
+    // Leaves for a routine of the game's, which comes back to `back` (time passes in it: it may wait)
+    void Leave(uint32_t routine, uint32_t back);
 
 private:
     SH2 &m_cpu;

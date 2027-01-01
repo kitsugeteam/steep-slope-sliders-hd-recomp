@@ -7,6 +7,8 @@
 
 #include "frame.h"
 
+#include "backdrop.h"
+
 #include <SDL3/SDL.h>
 
 #include <cstdint>
@@ -44,6 +46,12 @@ public:
     }
     void SetScale(uint32_t scale) {
         m_fixedScale = scale;
+    }
+    // The most lines the picture is drawn with (0: as many as it is shown with), softened up to the window; and whether
+    // the VDP1's target is twice that, for smooth edges (four times the pixels)
+    void SetQuality(uint32_t lines, bool fine) {
+        m_mostLines = lines;
+        m_fine = fine;
     }
 
     // Does a frame's VDP1 work and makes the picture, in Output()
@@ -136,6 +144,11 @@ private:
     bool Upload(SDL_GPUTexture *&texture, uint32_t &textureWidth, uint32_t &textureHeight, const uint32_t *pixels, uint32_t width, uint32_t height);
     void ApplyHud();
     SDL_GPUGraphicsPipeline *m_hudPipeline = nullptr;
+    // Falling snow (Frame::mist.snow), over the picture: the camera of the picture before, for how far each flake has gone
+    SDL_GPUGraphicsPipeline *m_snowPipeline = nullptr;
+    float m_snowBefore[12] = {}, m_snowTime = 0;
+    bool m_snowed = false;
+    void DrawSnow(const Frame &frame, SDL_GPUCommandBuffer *cmd);
     SDL_GPUSampler *m_linear = nullptr;
     SDL_GPUTexture *m_hud = nullptr;
     uint32_t m_hudWidth = 0, m_hudHeight = 0;
@@ -147,9 +160,23 @@ private:
     uint32_t m_plainWidth = 0, m_plainHeight = 0;
     bool m_hudChanged = false;
     SDL_GPUDevice *m_device = nullptr;
-    SDL_GPUGraphicsPipeline *m_quadPipeline = nullptr, *m_composePipeline = nullptr;
+    SDL_GPUGraphicsPipeline *m_quadPipeline = nullptr, *m_quadNearPipeline = nullptr, *m_veilPipeline = nullptr, *m_veilNearPipeline = nullptr, *m_bodyPipeline = nullptr, *m_bodyVeilPipeline = nullptr, *m_effectPipeline = nullptr, *m_composePipeline = nullptr;
     SDL_GPUSampler *m_nearest = nullptr;
+    SDL_GPUTexture *m_bodyDepth = nullptr; // for the faces of a figure (Quad::body) among themselves
+    SDL_GPUTexture *m_effectNear = nullptr, *m_spritesNear = nullptr; // 1 / distance, of m_effect and of what Motion shows
+    // The picture in the rotation screen's place (backdrop.h)
+    Backdrops m_backdrops;
+    const Backdrop *m_backdropShown = nullptr;
+    SDL_GPUTexture *m_backdrop = nullptr;
+    SDL_GPUSampler *m_across = nullptr; // (it repeats across)
+    bool ShowBackdrop(const Backdrop &backdrop);
+    SDL_GPUTexture *m_effect = nullptr; // an effect the game puts in NBG1, drawn at the output's resolution (Motion)
     SDL_GPUTexture *m_sprites[2] = {}; // the VDP1's two framebuffers: [0] on display, [1] drawn to
+    // What is translucent over each of them, colour (already multiplied by how much it covers) and in alpha how much
+    // it covers of the framebuffer's own. A mesh draws every other pixel: m_over is over those, m_veil over the
+    // others, and the picture shows the two halves mixed
+    SDL_GPUTexture *m_over[2] = {}, *m_veil[2] = {};
+    SDL_GPUTexture *m_keptOver[2] = {}, *m_keptVeil[2] = {};
     SDL_GPUTexture *m_keptSprites[2] = {}; // (run-ahead's copy of them, and the size it is of)
     uint32_t m_keptWidth = 0, m_keptHeight = 0, m_keptScale = 0;
     void CopySprites(SDL_GPUTexture *const from[2], SDL_GPUTexture *const to[2]);
@@ -159,12 +186,19 @@ private:
     SDL_GPUTexture *m_output = nullptr;
     SDL_GPUBuffer *m_vertices = nullptr;
     SDL_GPUTransferBuffer *m_transfer = nullptr, *m_download = nullptr;
+    int m_unshown = 0; // pictures drawn since one was last presented or waited for
     uint32_t m_vertexCapacity = 0, m_transferCapacity = 0, m_downloadCapacity = 0;
     // (StartRead's: a buffer for each of the two reads that may be under way, and the next to use)
     SDL_GPUTransferBuffer *m_readings[2] = {};
     uint32_t m_readingCapacity[2] = {};
     int m_nextReading = 0;
     uint32_t m_spriteWidth = 0, m_spriteHeight = 0, m_scale = 0, m_fixedScale = 0;
+    uint32_t m_mostLines = 0;
+    bool m_fine = true;
+    // How a quad's rectangle is drawn: 1 one triangle around it, cut to it by the shader; 0 two (some GPUs, RDNA 3, leave
+    // holes along the line where they meet). 2 and 3: as 0 and 1, the depth written for figures only (on a Ryzen Z1 Extreme
+    // that shader ran once for a block of pixels: shadows and flat pictures in steps, quad.frag)
+    int m_quadWay = 1;
     uint32_t m_layerWidth = 0, m_layerHeight = 0;
     uint32_t m_outputWidth = 0, m_outputHeight = 0, m_wantedWidth = 640, m_wantedHeight = 480;
     float m_aspect = 4.0f / 3.0f;
@@ -176,7 +210,7 @@ private:
 
     SDL_GPUShader *Shader(SDL_GPUShaderStage stage, const unsigned char *spirv, size_t spirvSize, const char *msl,
                           uint32_t samplers, uint32_t uniforms);
-    SDL_GPUTexture *Texture(SDL_GPUTextureFormat format, uint32_t width, uint32_t height, bool target);
+    SDL_GPUTexture *Texture(SDL_GPUTextureFormat format, uint32_t width, uint32_t height, bool target, bool layer = false);
     void Release(SDL_GPUTexture *&texture);
     bool Prepare(const Frame &frame);
     bool Download(SDL_GPUTexture *texture, uint32_t width, uint32_t height, uint32_t bytesPerPixel, void *out);

@@ -27,7 +27,7 @@ namespace port {
 
 class Menu {
 public:
-    enum class Action { None, Save, Load, SetResetPoint, GoToResetPoint, ResetGame, ResetOptions, ExportPictures, ShowPictures, EditTouch, CrtPicture, ButtonSetup, Quit };
+    enum class Action { None, Save, Load, SetResetPoint, GoToResetPoint, ResetGame, ResetOptions, ExportPictures, ShowPictures, EditTouch, CrtPicture, ButtonSetup, Update, Quit };
 
     // withStates: show the save state rows and the reset point's
     void Open(bool withStates);
@@ -98,6 +98,12 @@ public:
     }
     // Where the hotkeys are kept (the settings.ini; none: not kept)
     std::string settingsPath;
+    // Its rows made again while it is open (an update found: port/update.h)
+    void Refresh() {
+        if (m_menu.IsOpen() && !m_match) {
+            Configure(m_withStates);
+        }
+    }
     // A line to tell the player (why not, say), until the next press
     void Note(const std::string &text) {
         m_menu.Note(text);

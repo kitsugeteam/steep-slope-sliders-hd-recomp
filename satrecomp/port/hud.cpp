@@ -4,10 +4,16 @@
 #include "hud.h"
 
 #include "game.h"
+#include "system_font.h"
+#include "../recomp-common/menu_console.h"
 #include "../recomp-common/text.h"
+
+#include <SDL3/SDL_timer.h>
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <utility>
 
 namespace port {
 
@@ -116,15 +122,168 @@ void SetHudFrameTime(const recomp::FrameTimeGraph *graph) {
     }
 }
 
+namespace {
+    float g_holdFilled = 0, g_holdStrength = 0;
+
+    void DrawHold(const Layer &layer) {
+        const float u = static_cast<float>(layer.height) / 720.0f, x = std::round(21 * u);
+        // (under a line of text already in that corner)
+        const auto there = [](const satrecomp::HudLine &line) { return !line.text.empty() && line.x < 0.15f && line.y < 0.08f; };
+        const bool taken = std::any_of(g_portLines.begin(), g_portLines.end(), there) || std::any_of(satrecomp::Hud().begin(), satrecomp::Hud().end(), there);
+        const float top = std::round((taken ? 66 : 14) * u);
+        const auto alpha = [](float of) { return static_cast<uint8_t>(std::lround(of * 255 * g_holdStrength)); };
+        static const char kWord[] = "Settings";
+        const uint8_t strong = alpha(0.85f), shade = alpha(0.65f);
+        float wide = 0;
+        const recomp::MenuFont *font = SystemFont();
+        if (font && layer.height >= 400) {
+            const float size = 16 * u, off = std::max(1.0f, std::round(1.5f * u));
+            wide = font->Width(kWord, size);
+            font->Draw(layer.pixels, layer.width, layer.height, x + off, top + off, size, static_cast<uint32_t>(shade) << 24, kWord);
+            font->Draw(layer.pixels, layer.width, layer.height, x, top, size, static_cast<uint32_t>(strong) << 24 | 0xFCF6F6u, kWord);
+        } else {
+            const float dot = std::max(1.0f, std::round(2 * u));
+            wide = recomp::text::TextWidth(kWord, dot);
+            layer.Text(x + dot, top + dot, dot, {0, 0, 0, shade}, kWord);
+            layer.Text(x, top, dot, {246, 246, 252, strong}, kWord);
+        }
+        wide = std::round(wide);
+        const float y = top + std::round(22 * u), thick = std::max(1.0f, std::round(3 * u)), full = std::round(wide * g_holdFilled);
+        layer.Rect(x + full, y, wide - full, thick, {0, 0, 0, alpha(0.35f)});
+        layer.Rect(x, y, full, thick, {246, 246, 252, strong});
+    }
+} // namespace
+
+void SetHudHold(float filled, float strength) {
+    if (filled != g_holdFilled || strength != g_holdStrength) {
+        g_holdFilled = filled;
+        g_holdStrength = strength;
+        g_noteSerial++;
+    }
+}
+bool HudHoldShown() {
+    return g_holdStrength > 0;
+}
+
+namespace {
+    bool OverlayShown() {
+        const satrecomp::Game &game = satrecomp::TheGame();
+        return game.overlay && game.overlayShown && game.overlayShown();
+    }
+
+    struct Toast {
+        std::string about, title, text;
+        uint64_t from = 0; // (0: not shown yet)
+    };
+    constexpr uint64_t kToastTime = 5500, kToastShort = 3000, kToastFade = 200;
+    std::deque<Toast> g_toasts;
+    bool g_toastSound = false;
+    int g_toastStrength = 0; // (of 8)
+
+    // At the top right, as one of the menu's panels (recomp-common/menu_console.h): its frame, its bands of light, the star on
+    // a violet plate, and over it what it is about. It slides in from the side.
+    void DrawToast(const Layer &layer, const Toast &toast) {
+        namespace console = recomp::menu_console;
+        const float u = static_cast<float>(layer.height) / 720.0f, strength = static_cast<float>(g_toastStrength) / 8.0f;
+        const recomp::MenuFont *font = layer.height >= 400 ? SystemFont() : nullptr;
+        const recomp::menu_look::Look look = recomp::menu_look::WindowLook(layer.width, layer.height, font != nullptr);
+        const float plate = 58 * u, gap = 13 * u, head = 25 * u, most = 330 * u;
+        const float titleDot = font ? 2.75f * u : look.dot, textDot = font ? 2.05f * u : look.dot, headDot = font ? 1.75f * u : look.dot;
+        std::vector<uint32_t> pixels(1);
+        const auto type = [&](const recomp::text::Canvas &canvas) { return recomp::menu_look::Type{canvas, font, {0, 0, 0, 170}, std::max(1.0f, std::round(1.5f * u))}; };
+        const recomp::text::Canvas none{pixels.data(), 1, 1};
+        std::vector<std::string> rows = type(none).Wrap(toast.text, textDot, most);
+        rows.resize(std::min<size_t>(rows.size(), 3));
+        const std::string title = type(none).Fit(toast.title, titleDot, most);
+        float inner = std::max(type(none).Width(title, titleDot), 210 * u);
+        for (const std::string &row : rows) {
+            inner = std::max(inner, type(none).Width(row, textDot));
+        }
+        const float body = std::max(plate, 27 * u + 19 * u * static_cast<float>(rows.size())) + 2 * gap;
+        const int w = static_cast<int>(std::lround(std::min(inner, most) + plate + 3 * gap)), h = static_cast<int>(std::lround(head + body));
+        // (made apart, whole, then put over the picture as strong as it is now, its corners cut)
+        pixels.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0xFF000000u);
+        const recomp::text::Canvas to{pixels.data(), w, h};
+        const float fw = static_cast<float>(w), fh = static_cast<float>(h);
+        console::Shade(to, 0, 0, fw, fh, 0, look.list, look.listLow);
+        console::Bands(to, 0, head, fw, body, look.listStreak, 30 * u, 19 * u, 0.42f, 0.24f, 0.16f);
+        console::Shade(to, 0, 0, fw, head, 0, look.plate, look.plateLow);
+        console::Bands(to, 0, 0, fw, head, look.streak, head, head * 0.8f, 0.55f, 0.55f, 0.30f);
+        to.Fill(0, head, fw, std::max(1.0f, std::round(1.5f * u)), look.frame);
+        console::Frame(to, 0, 0, fw, fh, 6 * u, 2 * u, look.frame, look.frameInner, u);
+        type(to).Draw(gap, (head - 7 * headDot) / 2 - u, headDot, look.value, toast.about);
+        const float top = head + (body - plate) / 2;
+        console::Shade(to, gap, top, plate, plate, 5 * u, look.plate, look.plateLow);
+        console::Frame(to, gap, top, plate, plate, 5 * u, 1.5f * u, look.frame, look.frameInner, u);
+        console::Star(to, gap + 9 * u, top + 8 * u, plate - 18 * u, {255, 206, 48, 255});
+        const float left = plate + 2 * gap, high = 25 * u + 19 * u * static_cast<float>(rows.size());
+        float y = head + (body - high) / 2;
+        type(to).Draw(left, y, titleDot, look.accent, title);
+        y += 26 * u;
+        for (const std::string &row : rows) {
+            type(to).Draw(left, y, textDot, look.textColor, row);
+            y += 19 * u;
+        }
+        const int x0 = static_cast<int>(std::lround(static_cast<float>(layer.width) - fw - 26 * u + (1 - strength) * 46 * u)), y0 = static_cast<int>(std::lround(24 * u));
+        for (int py = 0; py < h && y0 + py < layer.height; py++) {
+            for (int px = std::max(0, -x0); px < w && x0 + px < layer.width; px++) {
+                const uint32_t c = pixels[static_cast<size_t>(py) * static_cast<size_t>(w) + static_cast<size_t>(px)];
+                const float cover = console::Inside(static_cast<float>(px) + 0.5f, static_cast<float>(py) + 0.5f, fw, fh, 6 * u) * strength;
+                layer.Put(x0 + px, y0 + py, {static_cast<uint8_t>(c), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c >> 16), static_cast<uint8_t>(std::lround(cover * 250))});
+            }
+        }
+    }
+} // namespace
+
+void AddAchievementToast(const std::string &title, const std::string &text) {
+    g_toasts.push_back({"ACHIEVEMENT UNLOCKED", title, text, 0});
+}
+void AddUpdateToast(const std::string &title, const std::string &text) {
+    g_toasts.push_back({"NEW VERSION", title, text, 0});
+}
+bool TakeAchievementSound() {
+    return std::exchange(g_toastSound, false);
+}
+void StepHudToasts() {
+    if (g_toasts.empty()) {
+        return;
+    }
+    const uint64_t now = SDL_GetTicks();
+    if (!g_toasts.front().from) {
+        g_toasts.front().from = now + 1;
+        g_toastSound = true;
+    }
+    const uint64_t since = now + 1 - g_toasts.front().from;
+    const uint64_t time = g_toasts.size() > 1 ? kToastShort : kToastTime; // (others wait)
+    int strength = 0;
+    if (since < time) {
+        strength = static_cast<int>(std::min<uint64_t>(8, 1 + std::min(since, time - since) * 8 / kToastFade));
+    } else {
+        g_toasts.pop_front();
+    }
+    if (strength != g_toastStrength) {
+        g_toastStrength = strength;
+        g_noteSerial++;
+    }
+}
+bool HudToastShown() {
+    return g_toastStrength > 0 && !g_toasts.empty();
+}
+
 uint64_t HudShownSerial() {
-    return satrecomp::HudSerial() + g_noteSerial;
+    const satrecomp::Game &game = satrecomp::TheGame();
+    const uint64_t overlay = OverlayShown() && game.overlaySerial ? game.overlaySerial() | 1 : 0;
+    return (satrecomp::HudSerial() + g_noteSerial) ^ overlay * 0x9E3779B97F4A7C15ull;
 }
 bool HudShows() {
-    return g_panel || g_frameTime || !g_note.empty() || !g_portLines.empty() || !satrecomp::Hud().empty() || !satrecomp::HudCircles().empty() || satrecomp::TheHudDiagram().width > 0;
+    return OverlayShown() || g_panel || HudToastShown() || g_holdStrength > 0 || g_frameTime || !g_note.empty() || !g_portLines.empty() || !satrecomp::Hud().empty() || !satrecomp::HudCircles().empty() || satrecomp::TheHudDiagram().width > 0;
 }
 
 void DrawHud(uint32_t *pixels, int width, int height) {
     const Layer layer{pixels, width, height};
+    if (OverlayShown()) {
+        satrecomp::TheGame().overlay(pixels, width, height);
+    }
     // A font dot is a pixel of a 240-line picture
     const float d = std::max(static_cast<float>(height) / 240.0f, 1.0f);
     const float thin = std::max(d * 0.6f, 1.0f); // (an outline's width)
@@ -185,6 +344,12 @@ void DrawHud(uint32_t *pixels, int width, int height) {
                            c == kBehind ? kPanel : Rgba{static_cast<uint8_t>(c), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c >> 16), 255});
             }
         }
+    }
+    if (g_holdStrength > 0) {
+        DrawHold(layer);
+    }
+    if (HudToastShown()) {
+        DrawToast(layer, g_toasts.front());
     }
     if (g_panel) {
         g_panel(pixels, width, height); // (over the rest)

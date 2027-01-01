@@ -687,6 +687,38 @@ void SH2::TakeInterrupt() {
 uint64 SH2::Advance(uint64 cycles, uint64 spillover) {
     m_cyclesExecuted = spillover;
     m_timerSynced = spillover;
+    // The slave waiting for the master's signal in the three instructions SGL uses (mov.b @r1,r0; tst #128,r0; bt
+    // back, with r1 at the timer's flags): the signal can only come between two slices, so of the passes that end
+    // before this one does all but the last go by at once. The last runs as ever and leaves everything as they would
+    if (PC >> 25 == 3 && m_cyclesExecuted + 8 < cycles && R[1] == 0xFFFFFE11 && !m_sleep && !m_delaySlot && !m_yieldRequest &&
+        !m_intrFlags.pending && !(m_frt.TIER & 0x0E) && !(m_frt.FTCSR & 0x81)) {
+        const uint8 *code = &m_machine.ramHigh[PC & 0xFFFFEu];
+        if ((PC & 0xFFFFE) < 0xFFFFA && Get16(code) == 0x6010 && Get16(code + 2) == 0xC880 && Get16(code + 4) == 0x89FC) {
+            static const bool off = getenv("SATRECOMP_NO_SIGNAL_SKIP") != nullptr;
+            const uint64 passes = off ? 0 : (cycles - m_cyclesExecuted - 1) / 4;
+            m_cyclesExecuted += passes * 4;
+            g_activity += passes;
+            g_hardware += passes;
+        }
+    }
+    // The other wait of SGL's, slSynch's for the next picture: a hook called over and over (an empty one) and a byte
+    // looked at that only an interrupt changes, 11 cycles a pass. Wherever in it the CPU is, whole passes bring it back
+    // there as it was
+    const uint32 head = PR - 6;
+    if (PR >> 25 == 3 && m_cyclesExecuted + 24 < cycles && (PC == PR || PC == head || PC == R[0]) && PC >> 25 == 3 && GBR >> 25 == 3 && SR.T &&
+        !m_sleep && !m_delaySlot && !m_yieldRequest && !m_intrFlags.pending && !(m_frt.TIER & 0x0E)) {
+        const auto high = [&](uint32 at) { return &m_machine.ramHigh[at & 0xFFFFFu]; };
+        const uint8 *code = high(head);
+        if ((head & 0xFFFFF) < 0xFFFF0 && (GBR & 0xFFFFF) <= 0xFFC00 && Get16(code) == 0xC6F3 && Get16(code + 2) == 0x400B && Get16(code + 4) == 0x0009 &&
+            Get16(code + 6) == 0xC413 && Get16(code + 8) == 0x4011 && Get16(code + 10) == 0x89F9) {
+            const uint32 hook = Get32(high(GBR + 972)), left = static_cast<uint32>(static_cast<sint32>(static_cast<sint8>(*high(GBR + 19))));
+            static const bool off = getenv("SATRECOMP_NO_SIGNAL_SKIP") != nullptr;
+            if (!off && hook >> 25 == 3 && (hook & 0xFFFFF) < 0xFFFF0 && Get32(high(hook)) == 0x000B0009 && !(left >> 31) &&
+                R[0] == (PC == head ? left : hook)) {
+                m_cyclesExecuted += (cycles - m_cyclesExecuted - 12) / 11 * 11;
+            }
+        }
+    }
     while (m_cyclesExecuted < cycles) {
         if (m_yieldRequest) [[unlikely]] {
             m_yieldRequest = false;
