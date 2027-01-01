@@ -1,0 +1,11 @@
+# made by the build
+build/
+work/
+installateur/sortie/
+__pycache__/
+# your own disc never goes in the repository
+/disc/
+*.cue
+*.bin
+*.chd
+*.iso
