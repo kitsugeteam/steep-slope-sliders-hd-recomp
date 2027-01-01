@@ -91,7 +91,7 @@ Textures no longer warp as you ride, and far fewer polygons flicker or vanish ne
 
 ### HD backdrops
 
-The mountains on the horizon were redrawn with the help of AI, and kept very close to the originals.
+The original mountain backdrops were only upscaled to higher resolution.
 
 <p align="center"><img src="images/fonds_hd.webp" alt="HD backdrop comparison" width="640"></p>
 
@@ -169,7 +169,7 @@ The game tells you when a new version is out, and updates itself from its settin
 
 AI-assisted, human-directed by a professional software engineer.
 
-AI tools: Claude (Anthropic), with ChatGPT and Codex (OpenAI) as consultants. HD backdrops: Gemini (Google).
+AI tools: Claude (Anthropic), with ChatGPT and Codex (OpenAI) as consultants. Original backdrop upscaling: Gemini (Google).
 
 - [satrecomp](https://github.com/tmcleroy/satrecomp) by tmcleroy (GPL-3.0), the toolkit this port is built on.
 - [Ymir](https://github.com/StrikerX3/Ymir) by StrikerX3 and contributors (GPL-3.0), satrecomp's reference emulator.
@@ -208,7 +208,7 @@ Dans le jeu, maintenez **Select** une seconde, ou appuyez sur **F1**, pour ouvri
 |---|---|
 | **Image** | Écran large sans étirement, jusqu'en 4K, textures lissées, perspective corrigée, vue plus lointaine |
 | **Fluidité** | 60 images par seconde au lieu de 30, sans accélérer le jeu |
-| **Décors** | Fonds HD refaits avec l'aide de l'IA et très proches des originaux, nuages en volume, neige dense |
+| **Décors** | Fonds d’origine agrandis en HD, nuages en volume, neige dense |
 | **Météo** | Aube, jour, soir ou nuit ; temps clair, neige ou tempête ; ou au hasard |
 | **Commandes** | Plus réactives, manette ou clavier, affichage des boutons si on le souhaite |
 | **Confort** | Sauvegardes instantanées, 31 succès gardés sur le PC, menu de réglages (en anglais) |
@@ -229,6 +229,6 @@ Dans le jeu, maintenez **Select** une seconde, ou appuyez sur **F1**, pour ouvri
 
 ### Crédits et mentions
 
-Réalisé avec l'aide de l'IA, sous la direction d'un ingénieur logiciel de métier. Outils d'IA : Claude (Anthropic), avec ChatGPT et Codex (OpenAI) comme consultants. Fonds HD : Gemini (Google). Le portage est construit avec [satrecomp](https://github.com/tmcleroy/satrecomp) de tmcleroy (GPL-3.0), dont l'émulateur de référence est [Ymir](https://github.com/StrikerX3/Ymir) de StrikerX3 (GPL-3.0). Merci à eux.
+Réalisé avec l'aide de l'IA, sous la direction d'un ingénieur logiciel de métier. Outils d'IA : Claude (Anthropic), avec ChatGPT et Codex (OpenAI) comme consultants. Agrandissement des fonds d’origine : Gemini (Google). Le portage est construit avec [satrecomp](https://github.com/tmcleroy/satrecomp) de tmcleroy (GPL-3.0), dont l'émulateur de référence est [Ymir](https://github.com/StrikerX3/Ymir) de StrikerX3 (GPL-3.0). Merci à eux.
 
 Projet de fans, non officiel et gratuit, sans lien avec SEGA, Cave ni les éditeurs du jeu. *Steep Slope Sliders* appartient à ses propriétaires.
