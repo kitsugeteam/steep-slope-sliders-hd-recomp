@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="#install">Install</a> · <a href="#before--after">Before / after</a> · <a href="#see-the-difference">See the difference</a> · <a href="#pick-your-mountain">Weather</a> · <a href="#achievements">Achievements</a> · <a href="#faq">FAQ</a> · <a href="#en-français"><b>En français</b></a><br>
-  <a href="https://github.com/kitsugeteam">Kitsuge Team</a> · <a href="https://www.youtube.com/@KitsugeTeam">YouTube</a> · <a href="https://x.com/KitsugeTeam">Twitter / X</a>
+  <a href="https://github.com/kitsugeteam">Kitsuge Team</a> · <a href="https://www.youtube.com/@KitsugeTeam">YouTube</a>
 </p>
 
 <p align="center">
@@ -163,7 +163,7 @@ The picture's resolution lowers itself when the graphics chip cannot keep up. Yo
 In this repository, under the GPL-3.0 licence. [BUILD.md](BUILD.md) explains how to build it.
 
 **How do I hear about updates?**<br>
-The game tells you when a new version is out, and updates itself from its settings menu (*Game*, then *Update the game*). Your saves and settings are kept. You can also follow us on [Twitter / X](https://x.com/KitsugeTeam) or [YouTube](https://www.youtube.com/@KitsugeTeam).
+The game tells you when a new version is out, and updates itself from its settings menu (*Game*, then *Update the game*). Your saves and settings are kept. You can also follow us on [YouTube](https://www.youtube.com/@KitsugeTeam).
 
 ## Credits
 
