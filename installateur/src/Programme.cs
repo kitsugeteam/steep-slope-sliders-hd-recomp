@@ -1,3 +1,3 @@
 using System; using System.Reflection; using System.Threading; using System.Windows.Forms;
-[assembly: AssemblyTitle("Steep Slope Sliders HD Recomp")] [assembly: AssemblyProduct("Steep Slope Sliders HD Recomp")] [assembly: AssemblyCompany("Kitsuge Team")] [assembly: AssemblyVersion("1.0.7.0")] [assembly: AssemblyFileVersion("1.0.7.0")]
+[assembly: AssemblyTitle("Steep Slope Sliders HD Recomp")] [assembly: AssemblyProduct("Steep Slope Sliders HD Recomp")] [assembly: AssemblyCompany("Kitsuge Team")] [assembly: AssemblyVersion("1.0.8.0")] [assembly: AssemblyFileVersion("1.0.8.0")]
 namespace Kitsuge { static class Programme { [STAThread] static void Main(string[] a) { bool seul; using (new Mutex(true, "kitsuge-saturn-recomp", out seul)) { if (!seul) return; Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); Application.Run(new Fenetre(0, a.Length == 2 && a[0] == "/update" ? a[1].TrimEnd('\\', '"') : null)); } } } }

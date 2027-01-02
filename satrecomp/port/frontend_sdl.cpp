@@ -13,6 +13,8 @@
 #include "shading.h"
 #include "touch.h"
 #include "auto_quality.h"
+#include "sound_reserve.h"
+#include "even_show.h"
 #include "update.h"
 #include "update_prompt.h"
 #include "welcome.h"
@@ -33,6 +35,11 @@
 #include "../video/gpu.h"
 #include "../video/renderer.h"
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -352,6 +359,17 @@ int RunWindowed(Port &port) {
     if (testHidden) {
         SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
     }
+#ifdef _WIN32
+    // (SATRECOMP_FULL_POWER=1, to compare: Windows asked not to save power on the game, nor to make its timers coarser)
+    if (getenv("SATRECOMP_FULL_POWER")) {
+        struct { ULONG version, control, state; } power{1, 1 | 4, 0}; // (PROCESS_POWER_THROTTLING_STATE)
+        using Set = BOOL(WINAPI *)(HANDLE, int, void *, DWORD);
+        const auto set = reinterpret_cast<Set>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation")));
+        const bool asked = set && set(GetCurrentProcess(), 4, &power, sizeof(power));
+        const bool first = SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        fprintf(stderr, "full power: %s, priority %s\n", asked ? "yes" : "refused", first ? "high" : "refused");
+    }
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -567,10 +585,13 @@ int RunWindowed(Port &port) {
         SDL_OpenURL(url.c_str());
     };
     bool silent = false;
+    SoundReserve soundReserve;
+    static const bool soundAsBefore = getenv("SATRECOMP_SOUND_AS_BEFORE") != nullptr; // (to compare)
     {
         const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 44100};
         audio.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
         if (audio.stream) {
+            soundReserve.Follow(audio.stream);
             SDL_ResumeAudioStreamDevice(audio.stream);
             port.audioCtx = &audio;
             port.audioSink = [](int16_t l, int16_t r, void *ctx) {
@@ -632,8 +653,12 @@ int RunWindowed(Port &port) {
     autoQuality.Load(port.opt.settingsPath);
     int shownResolution = satrecomp::FeatureValue("resolution");
     bool shownAhead = satrecomp::FeatureOn("responsive");
-    int cushion = 0, dry = 0; // (the sound kept in hand, in ms, and how often there was none left)
+    int cushion = 0, dry = 0, dryAll = 0; // (the sound kept in hand, in ms, and how often there was none left: of late, and since the start)
     double workSum = 0;
+    uint64_t presentNs = 0, shownAt = 0;
+    EvenShow evenShow;
+    static const bool shownAtOnce = getenv("SATRECOMP_SHOW_AT_ONCE") != nullptr; // (to compare)
+    static const double heavy = getenv("SATRECOMP_HEAVY") ? atof(getenv("SATRECOMP_HEAVY")) * 1e6 : 0; // (tests: every other frame so much longer, in ms)
     uint64_t dryAt = 0;
     update::State updateTold = update::State::Idle;
     int updatePercent = -1;
@@ -2075,6 +2100,10 @@ int RunWindowed(Port &port) {
         }
         const bool atPace = runs == 1 && !paused && port.menu.FullSpeed() && !port.opt.unthrottled; // (a frame to count: Frame time graph)
         const uint64_t workFrom = SDL_GetTicksNS();
+        if (heavy > 0 && port.frame & 1) {
+            while (static_cast<double>(SDL_GetTicksNS() - workFrom) < heavy) {
+            }
+        }
         stepFrame = false;
         port.stepping = paused; // (a frame at a time: no run-ahead)
         if (port.online) {
@@ -2132,9 +2161,14 @@ int RunWindowed(Port &port) {
                     MixToMono(audio.pending.data(), audio.pending.size() / 2);
                 }
                 // (none left while the game ran on: a little silence first, more each time, so that the next late frame is not heard)
-                if (atPace && SDL_GetAudioStreamQueued(audio.stream) == 0) {
+                if (atPace && !soundAsBefore) {
+                    soundReserve.Before();
+                    dry += soundReserve.Shorts() - dryAll;
+                    dryAll = soundReserve.Shorts();
+                } else if (atPace && SDL_GetAudioStreamQueued(audio.stream) == 0) {
                     const uint64_t now = SDL_GetTicks();
                     dry++;
+                    dryAll++;
                     cushion = dryAt && now - dryAt < 30000 ? std::min(cushion + 12, 60) : 8;
                     dryAt = now;
                     const std::vector<int16_t> none(static_cast<size_t>(cushion) * 441 / 10 * 2);
@@ -2184,7 +2218,20 @@ int RunWindowed(Port &port) {
                     showShaded(shadedPixels.data(), port.gpu->OutputWidth(), port.gpu->OutputHeight(), true);
                 }
             } else {
+                // (nextFrame: when this frame was to start)
+                const uint64_t ready = SDL_GetTicksNS();
+                if (atPace && !port.online && !onCrt && !syncScreen && ready > nextFrame && ready - nextFrame < 100'000'000ull) {
+                    const uint64_t at = nextFrame + static_cast<uint64_t>(evenShow.Ready(static_cast<double>(ready - nextFrame), static_cast<double>(frameNs)));
+                    if (ready < at && !shownAtOnce) {
+                        SDL_DelayPrecise(at - ready);
+                    }
+                } else {
+                    evenShow.Rest();
+                }
+                const uint64_t from = SDL_GetTicksNS();
                 port.gpu->Present(window);
+                shownAt = SDL_GetTicksNS();
+                presentNs = shownAt - from;
             }
         } else {
             showTouch();
@@ -2220,6 +2267,55 @@ int RunWindowed(Port &port) {
 
         // (how fast it runs, a line every ten seconds in the log: on Android, where a phone may not keep up, or
         // with SATRECOMP_SPEED_LOG; the frames run against the Saturn's, and the longest pass)
+        // (SATRECOMP_TIMES=path: a line a second: what takes the time, and how the sound goes)
+        static FILE *times = getenv("SATRECOMP_TIMES") ? fopen(getenv("SATRECOMP_TIMES"), "w") : nullptr;
+        if (times) {
+            static uint64_t second = 0, passAt = 0;
+            static double passMost = 0, work = 0, workMost = 0, shown = 0, shownMost = 0;
+            static uint64_t shownLast = 0;
+            static double gapMost = 0, uneven = 0;
+            static int passes = 0, least = 1 << 20, most = 0, shorts = 0;
+            const uint64_t now = SDL_GetTicksNS();
+            const int held = audio.stream ? soundReserve.Held() : 0;
+            if (!second) {
+                SDL_AudioSpec card{};
+                int cardPiece = 0;
+                if (audio.stream) {
+                    SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(audio.stream), &card, &cardPiece);
+                }
+                const char *way = SDL_GetCurrentAudioDriver(), *name = audio.stream ? SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(audio.stream)) : nullptr;
+                fprintf(times, "# sound: %s, %s, %d Hz, %d channels, pieces of %d; %s\n", way ? way : "none", name ? name : "?", card.freq, card.channels, cardPiece,
+                        soundAsBefore ? "as before" : "with a reserve");
+                fprintf(times, "second;passes;pass_max;work;work_max;present;present_max;held_min;held_max;wanted;shorts;piece;apart;lines;gap_max;uneven;hold\n");
+                second = passAt = now;
+            }
+            passMost = std::max(passMost, static_cast<double>(now - passAt) / 1e6);
+            passAt = now;
+            work += workNs / 1e6;
+            const double gap = shownLast && shownAt ? static_cast<double>(shownAt - shownLast) / 1e6 : frameNs / 1e6;
+            shownLast = shownAt;
+            gapMost = std::max(gapMost, gap);
+            uneven += std::fabs(gap - frameNs / 1e6);
+            workMost = std::max(workMost, workNs / 1e6);
+            shown += static_cast<double>(presentNs) / 1e6;
+            shownMost = std::max(shownMost, static_cast<double>(presentNs) / 1e6);
+            least = std::min(least, held);
+            most = std::max(most, held);
+            passes++;
+            if (now - second >= 1'000'000'000ull) {
+                double piece = 0, apart = 0;
+                soundReserve.Pieces(piece, apart);
+                fprintf(times, "%llu;%d;%.1f;%.1f;%.1f;%.1f;%.1f;%d;%d;%d;%d;%.1f;%.1f;%u;%.1f;%.2f;%.1f\n", static_cast<unsigned long long>(now / 1'000'000'000ull), passes, passMost, work / passes, workMost,
+                        shown / passes, shownMost, least, most, soundReserve.Wanted(), soundReserve.Shorts() - shorts, piece, apart, port.gpu ? port.gpu->OutputHeight() : 0, gapMost, uneven / passes, evenShow.Hold() / 1e6);
+                fflush(times);
+                gapMost = uneven = 0;
+                shorts = soundReserve.Shorts();
+                second = now;
+                passMost = work = workMost = shown = shownMost = 0;
+                passes = most = 0;
+                least = 1 << 20;
+            }
+        }
         if (speedLog) {
             const uint64_t now = SDL_GetTicksNS();
             speedLongest = std::max(speedLongest, now - speedPass);
@@ -2231,9 +2327,11 @@ int RunWindowed(Port &port) {
             if (now - speedFrom >= 10'000'000'000ull) {
                 const double seconds = static_cast<double>(now - speedFrom) / 1e9;
                 const double rate = static_cast<double>(port.frame - speedFrame) / seconds;
-                fprintf(stderr, "speed: %.1f frames a second (%.0f%% of the Saturn's), longest pass %.1f ms; the game's work %.1f ms a frame; picture %ux%u; out of sound %d times\n",
+                char line[400]; // (written at once: piece by piece it held the game up for 60 ms on a handheld)
+                snprintf(line, sizeof(line), "speed: %.1f frames a second (%.0f%% of the Saturn's), longest pass %.1f ms; the game's work %.1f ms a frame; picture %ux%u; out of sound %d times\n",
                         rate, rate * frameNs / 1e7, static_cast<double>(speedLongest) / 1e6, workSum / 1e6 / static_cast<double>(std::max<uint64_t>(port.frame - speedFrame, 1)),
                         port.gpu ? port.gpu->OutputWidth() : 0, port.gpu ? port.gpu->OutputHeight() : 0, dry);
+                fputs(line, stderr);
                 workSum = 0;
                 dry = 0;
                 speedFrom = now;
@@ -2263,7 +2361,7 @@ int RunWindowed(Port &port) {
             const uint64_t now = SDL_GetTicksNS();
             if (workNs > 0 && port.gpu && !shaded && !onCrt && !(SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED)) &&
                 presentMode(false) != SDL_GPU_PRESENTMODE_VSYNC) {
-                autoQuality.Frame(std::max(now, nextFrame), frameNs, workNs, !satrecomp::FeatureValue("resolution"), satrecomp::FeatureOn("responsive"));
+                autoQuality.Frame(std::max(now, nextFrame), frameNs, workNs, static_cast<double>(presentNs), !satrecomp::FeatureValue("resolution"), satrecomp::FeatureOn("responsive"), dryAll);
             } else {
                 autoQuality.Rest();
             }
